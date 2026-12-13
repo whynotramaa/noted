@@ -1,3 +1,4 @@
+pub mod paint;
 use omarki_core::css::{self, Dim, LineHeight, Track, Value};
 use omarki_core::{ActiveModes, Doc, NodeId, NodeKind, RNode, Resolver, Style};
 use serde::Serialize;

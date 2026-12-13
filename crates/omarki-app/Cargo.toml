@@ -1,0 +1,22 @@
+[package]
+name = "omarki-app"
+description = "Omarki Studio, the desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "omarki-studio"
+path = "src/main.rs"
+
+[dependencies]
+omarki-core.workspace = true
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["x11"] }
+anyhow.workspace = true
+serde_json.workspace = true
+env_logger = { version = "0.11", default-features = false }
+
+[lints]
+workspace = true
