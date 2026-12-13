@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.90"
+
+[workspace.dependencies]
+omarki-core = { path = "crates/omarki-core" }
+omarki-layout = { path = "crates/omarki-layout" }
+omarki-html = { path = "crates/omarki-html" }
+omarki-rules = { path = "crates/omarki-rules" }
+omarki-memory = { path = "crates/omarki-memory" }
+omarki-store = { path = "crates/omarki-store" }
+omarki-agent = { path = "crates/omarki-agent" }
+omarki-sync = { path = "crates/omarki-sync" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+ulid = { version = "3", features = ["serde", "std"] }
+taffy = "0.16"
+scraper = "0.29"
+rusqlite = { version = "0.44", features = ["bundled"] }
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+proptest = "1"
+toml = "0.9"
+rand = "0.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

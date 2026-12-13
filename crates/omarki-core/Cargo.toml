@@ -1,0 +1,19 @@
+[package]
+name = "omarki-core"
+description = "Document tree, typed CSS style model, tokens, components and the op log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true
