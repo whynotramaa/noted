@@ -1,0 +1,18 @@
+[package]
+name = "omarki-sync"
+description = "Server-authoritative op ordering with optimistic client rebase"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omarki-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

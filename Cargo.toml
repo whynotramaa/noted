@@ -15,8 +15,12 @@ omarki-html = { path = "crates/omarki-html" }
 omarki-rules = { path = "crates/omarki-rules" }
 omarki-memory = { path = "crates/omarki-memory" }
 omarki-store = { path = "crates/omarki-store" }
-omarki-agent = { path = "crates/omarki-agent" }
 omarki-sync = { path = "crates/omarki-sync" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+tokio-tungstenite = "0.27"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+omarki-agent = { path = "crates/omarki-agent" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

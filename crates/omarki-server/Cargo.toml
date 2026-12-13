@@ -1,0 +1,23 @@
+[package]
+name = "omarki-server"
+description = "Self-hostable sync server: one actor per file, WebSocket transport, SQLite persistence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omarki-core.workspace = true
+omarki-store.workspace = true
+omarki-sync.workspace = true
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true
