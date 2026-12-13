@@ -71,6 +71,14 @@ pub fn icon(name: &str, size: Pixels, color: Hsla, tone_mix: f32) -> impl IntoEl
 
 use gpui::prelude::FluentBuilder as _;
 
+/// A Glass icon, full colour, for feature moments: empty states, onboarding, hero tiles.
+pub fn glass(name: &str, size: Pixels) -> impl IntoElement {
+    debug_assert!(!name.to_lowercase().contains("sparkle"));
+    gpui::img(format!("icons/glass/{name}.svg"))
+        .size(size)
+        .flex_none()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

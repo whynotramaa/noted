@@ -21,6 +21,16 @@ const INK = /#1C1F21/gi;
 const SOLID = "#000000";
 
 let count = 0;
+mkdirSync(join(out, "glass"), { recursive: true });
+for (const [name, [, glass]] of Object.entries(ICON_NAMES)) {
+  // Glass is full colour, for feature moments (empty states, onboarding): drawn as an image, unchanged.
+  if (!glass || /sparkle/i.test(name) || /sparkle/i.test(glass)) continue;
+  const entry = getIconById(glass);
+  if (!entry) throw new Error(`runeicons has no "${glass}" for "${name}"`);
+  const type = Object.keys(entry.variants).includes("glass") ? "glass" : Object.keys(entry.variants)[0];
+  writeFileSync(join(out, "glass", `${name}.svg`), buildSvg(entry, type, {}));
+  count++;
+}
 for (const [name, [base]] of Object.entries(ICON_NAMES)) {
   if (!base || /sparkle/i.test(name) || /sparkle/i.test(base)) continue;
   const entry = getIconById(base);
@@ -36,4 +46,4 @@ for (const [name, [base]] of Object.entries(ICON_NAMES)) {
   count++;
 }
 copyFileSync(join(root, "node_modules", "runeicons", "LICENSE"), join(out, "LICENSE-runeicons"));
-console.log(`${count} icons, ${readdirSync(out).length - 1} files -> ${out}`);
+console.log(`${count} icons, ${readdirSync(out).length - 2 + readdirSync(join(out, "glass")).length} files -> ${out}`);

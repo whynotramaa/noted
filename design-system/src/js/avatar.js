@@ -5,10 +5,14 @@ export const DEFAULT_AVATAR_STYLE = "folk";
 
 const cache = new Map();
 
+// Inkfolk's "sparkle" extra draws two four-point stars. Never a sparkle, anywhere: drop them. The
+// desktop port does the same, so a seed gives the same avatar on both.
+const SPARKLE = /<g transform="translate\(132 26\) scale\(1\.2\)">.*?<\/g><g transform="translate\(24 46\) scale\(0\.7\)">.*?<\/g>/;
+
 export function avatarSvg(seed, { style = DEFAULT_AVATAR_STYLE, shape = "circle", motion = false } = {}) {
   if (!seed) throw new Error("Avatars are seeded by a stable user ID, never by a name or email.");
   const key = `${seed}|${style}|${shape}|${motion}`;
-  if (!cache.has(key)) cache.set(key, createAvatar({ style, seed: String(seed), shape, motion, size: 160 }));
+  if (!cache.has(key)) cache.set(key, createAvatar({ style, seed: String(seed), shape, motion, size: 160 }).replace(SPARKLE, ""));
   return cache.get(key);
 }
 

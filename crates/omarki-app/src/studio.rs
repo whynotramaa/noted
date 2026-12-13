@@ -192,7 +192,7 @@ impl Studio {
             motion,
             editor: Editor::new(doc),
             me: Author::Human {
-                id: "usr_local".into(),
+                id: crate::ds::avatar::local_user_id(),
             },
             page,
             title: title.to_string().into(),
@@ -701,6 +701,7 @@ impl Studio {
                 false,
                 cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
             ))
+            .child(self.presence())
             .child(ui::button(
                 th,
                 &self.motion,
@@ -717,6 +718,147 @@ impl Studio {
                 Some("share"),
                 Variant::Primary,
             ))
+    }
+
+    /// Everyone who has edited this file in this session, as Inkfolk avatars seeded by their IDs:
+    /// you, then any agent that wrote through the gateway.
+    fn presence(&self) -> impl IntoElement + use<> {
+        let th = &self.th;
+        let mut ids: Vec<String> = Vec::new();
+        let me = match &self.me {
+            Author::Human { id } | Author::Agent { id, .. } => id.clone(),
+            Author::System => String::new(),
+        };
+        ids.push(me);
+        for e in self.editor.log() {
+            if let Author::Agent { id, .. } | Author::Human { id } = &e.author
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        let size = th.size("avatar-sm");
+        let overlap = match th.comp("avatar", "overlap") {
+            crate::ds::tokens::Tok::Number(v) => size * v,
+            _ => px(0.),
+        };
+        let ring = th.comp_px("avatar", "ring-width");
+        div()
+            .flex()
+            .items_center()
+            .mr(th.space("1"))
+            .children(ids.iter().enumerate().map(|(i, id)| {
+                div()
+                    .when(i > 0, |d| d.ml(-overlap))
+                    .rounded_full()
+                    .border(ring)
+                    .border_color(th.color("bg-app"))
+                    .child(crate::ds::avatar::avatar(
+                        th,
+                        id,
+                        size,
+                        crate::ds::avatar::Shape::Circle,
+                    ))
+            }))
+    }
+
+    /// Components and token collections in this file, or a Glass empty state.
+    fn assets(&self) -> AnyElement {
+        let th = &self.th;
+        let doc = self.doc();
+        let comps: Vec<(String, usize)> = doc
+            .components()
+            .map(|c| (c.name.clone(), doc.component_usages(c.id).len()))
+            .collect();
+        let tokens: Vec<(String, usize, usize)> = doc
+            .tokens
+            .collections
+            .iter()
+            .map(|(k, c)| (k.clone(), c.tokens.len(), c.modes.len()))
+            .collect();
+        if comps.is_empty() && tokens.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(th.space("3"))
+                .px(th.space("6"))
+                .py(th.space("12"))
+                .child(crate::ds::icons::glass("folder", th.size("icon-2xl") * 2.))
+                .child(div().t(th, "label").text_color(th.color("text-primary")).child("No assets yet"))
+                .child(
+                    div()
+                        .t(th, "body-sm")
+                        .text_color(th.color("text-tertiary"))
+                        .text_center()
+                        .child("Components and tokens in this file appear here. The HTML importer and agents add them as they work."),
+                )
+                .into_any_element();
+        }
+        let row = |icon_name: &'static str, name: String, meta: String| {
+            div()
+                .mx(th.space("2"))
+                .h(th.comp_px("nav", "item-height"))
+                .px(th.space("2"))
+                .flex()
+                .items_center()
+                .gap(th.space("2"))
+                .rounded(th.comp_px("nav", "item-radius"))
+                .child(icon(
+                    icon_name,
+                    th.size("icon-sm"),
+                    th.color("icon-secondary"),
+                    th.tone_mix(),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .t(th, "body-sm")
+                        .text_color(th.color("text-secondary"))
+                        .truncate()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .t(th, "caption")
+                        .text_color(th.color("text-tertiary"))
+                        .child(meta),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .when(!comps.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(th.space("4"))
+                        .py(th.space("2"))
+                        .t(th, "caption")
+                        .text_color(th.color("text-tertiary"))
+                        .child("Components"),
+                )
+                .children(
+                    comps
+                        .into_iter()
+                        .map(|(n, uses)| row("component", n, format!("{uses} uses"))),
+                )
+            })
+            .when(!tokens.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(th.space("4"))
+                        .py(th.space("2"))
+                        .t(th, "caption")
+                        .text_color(th.color("text-tertiary"))
+                        .child("Tokens"),
+                )
+                .children(
+                    tokens.into_iter().map(|(n, count, modes)| {
+                        row("sliders", n, format!("{count} · {modes} modes"))
+                    }),
+                )
+            })
+            .into_any_element()
     }
 
     fn layers(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -737,6 +879,8 @@ impl Studio {
                 }
             },
         );
+        let on_layers = self.left_tab == 0;
+        let assets = (!on_layers).then(|| self.assets());
         let rows = self.rows.clone();
         let count = rows.len();
         let selected = self.selected;
@@ -754,126 +898,129 @@ impl Studio {
             .border_r(th.border_width("thin"))
             .border_color(th.color("border-subtle"))
             .child(div().p(th.space("3")).child(tabs))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(th.space("4"))
-                    .pb(th.space("2"))
-                    .child(
-                        div()
-                            .t(th, "caption")
-                            .text_color(th.color("text-tertiary"))
-                            .child("Home"),
-                    )
-                    .child(
-                        div()
-                            .t(th, "caption")
-                            .text_color(th.color("text-tertiary"))
-                            .child(format!("{count} layers")),
-                    ),
-            )
-            .child(
-                uniform_list(
-                    "layers",
-                    count,
-                    cx.processor(move |_s, range: std::ops::Range<usize>, _w, cx| {
-                        let th = &th2;
-                        let mix = th.tone_mix();
-                        range
-                            .map(|i| {
-                                let r = &rows[i];
-                                let on = selected == Some(r.id);
-                                let hot = hovered == Some(r.id);
-                                let id = r.id;
-                                let open = !collapsed.contains(&r.id);
-                                let fg = if on {
-                                    th.color("text-primary")
-                                } else {
-                                    th.color("text-secondary")
-                                };
-                                let hover_bg = th.color("bg-hover");
-                                let key: SharedString = format!("row-{id}").into();
-                                let hot = hot || motion.is_hot(&key);
-                                let target = if on {
-                                    th.comp_color("nav", "indicator-bg")
-                                } else if hot {
-                                    hover_bg
-                                } else {
-                                    gpui::transparent_black()
-                                };
-                                let el = div()
-                                    .id(("row", i))
-                                    .mx(th.space("2"))
-                                    .h(th.comp_px("nav", "item-height") - th.space("1"))
-                                    .flex()
-                                    .items_center()
-                                    .gap(th.space("1-5"))
-                                    .pl(th.space("2") + th.space("4") * r.depth as f32)
-                                    .pr(th.space("2"))
-                                    .rounded(th.comp_px("nav", "item-radius"))
-                                    .border(th.border_width("thin"))
-                                    .border_color(if on {
-                                        th.comp_color("nav", "indicator-border")
+            .when_some(assets, |d, a| d.child(a))
+            .when(on_layers, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(th.space("4"))
+                        .pb(th.space("2"))
+                        .child(
+                            div()
+                                .t(th, "caption")
+                                .text_color(th.color("text-tertiary"))
+                                .child("Home"),
+                        )
+                        .child(
+                            div()
+                                .t(th, "caption")
+                                .text_color(th.color("text-tertiary"))
+                                .child(format!("{count} layers")),
+                        ),
+                )
+                .child(
+                    uniform_list(
+                        "layers",
+                        count,
+                        cx.processor(move |_s, range: std::ops::Range<usize>, _w, cx| {
+                            let th = &th2;
+                            let mix = th.tone_mix();
+                            range
+                                .map(|i| {
+                                    let r = &rows[i];
+                                    let on = selected == Some(r.id);
+                                    let hot = hovered == Some(r.id);
+                                    let id = r.id;
+                                    let open = !collapsed.contains(&r.id);
+                                    let fg = if on {
+                                        th.color("text-primary")
+                                    } else {
+                                        th.color("text-secondary")
+                                    };
+                                    let hover_bg = th.color("bg-hover");
+                                    let key: SharedString = format!("row-{id}").into();
+                                    let hot = hot || motion.is_hot(&key);
+                                    let target = if on {
+                                        th.comp_color("nav", "indicator-bg")
+                                    } else if hot {
+                                        hover_bg
                                     } else {
                                         gpui::transparent_black()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(move |s, _, _, cx| s.select(Some(id), cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("twist", i))
-                                            .size(th.size("icon-xs"))
-                                            .flex_none()
-                                            .when(r.parent, |d| {
-                                                d.child(icon(
-                                                    if open {
-                                                        "chevron-down"
-                                                    } else {
-                                                        "chevron-right"
-                                                    },
-                                                    th.size("icon-xs"),
-                                                    th.color("text-tertiary"),
-                                                    mix,
-                                                ))
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    if !s.collapsed.remove(&id) {
-                                                        s.collapsed.insert(id);
-                                                    }
-                                                    s.rebuild_rows();
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }))
-                                            }),
-                                    )
-                                    .child(icon(
-                                        r.icon,
-                                        th.size("icon-sm"),
-                                        if on {
-                                            th.color("accent")
+                                    };
+                                    let el = div()
+                                        .id(("row", i))
+                                        .mx(th.space("2"))
+                                        .h(th.comp_px("nav", "item-height") - th.space("1"))
+                                        .flex()
+                                        .items_center()
+                                        .gap(th.space("1-5"))
+                                        .pl(th.space("2") + th.space("4") * r.depth as f32)
+                                        .pr(th.space("2"))
+                                        .rounded(th.comp_px("nav", "item-radius"))
+                                        .border(th.border_width("thin"))
+                                        .border_color(if on {
+                                            th.comp_color("nav", "indicator-border")
                                         } else {
-                                            th.color("icon-secondary")
-                                        },
-                                        mix,
-                                    ))
-                                    .child(
-                                        div()
-                                            .t(th, "body-sm")
-                                            .text_color(fg)
-                                            .when(on, |d| d.font_weight(FontWeight::MEDIUM))
-                                            .truncate()
-                                            .child(r.name.clone()),
-                                    );
-                                motion.bg(motion.hoverable(el, key.clone()), key, target)
-                            })
-                            .collect()
-                    }),
+                                            gpui::transparent_black()
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(
+                                            cx.listener(move |s, _, _, cx| s.select(Some(id), cx)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("twist", i))
+                                                .size(th.size("icon-xs"))
+                                                .flex_none()
+                                                .when(r.parent, |d| {
+                                                    d.child(icon(
+                                                        if open {
+                                                            "chevron-down"
+                                                        } else {
+                                                            "chevron-right"
+                                                        },
+                                                        th.size("icon-xs"),
+                                                        th.color("text-tertiary"),
+                                                        mix,
+                                                    ))
+                                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                                        if !s.collapsed.remove(&id) {
+                                                            s.collapsed.insert(id);
+                                                        }
+                                                        s.rebuild_rows();
+                                                        cx.notify();
+                                                        cx.stop_propagation();
+                                                    }))
+                                                }),
+                                        )
+                                        .child(icon(
+                                            r.icon,
+                                            th.size("icon-sm"),
+                                            if on {
+                                                th.color("accent")
+                                            } else {
+                                                th.color("icon-secondary")
+                                            },
+                                            mix,
+                                        ))
+                                        .child(
+                                            div()
+                                                .t(th, "body-sm")
+                                                .text_color(fg)
+                                                .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                                                .truncate()
+                                                .child(r.name.clone()),
+                                        );
+                                    motion.bg(motion.hoverable(el, key.clone()), key, target)
+                                })
+                                .collect()
+                        }),
+                    )
+                    .flex_1(),
                 )
-                .flex_1(),
-            )
+            })
     }
 
     fn field(
