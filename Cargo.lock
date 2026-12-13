@@ -393,6 +393,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "omarki-memory"
+version = "0.1.0"
+dependencies = [
+ "omarki-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ulid",
+]
+
+[[package]]
 name = "omarki-rules"
 version = "0.1.0"
 dependencies = [
