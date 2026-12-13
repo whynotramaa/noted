@@ -166,7 +166,10 @@ fn design_session_with_rules_blocking_and_fixing() {
         .unwrap();
     let hero = w["root"].as_str().unwrap().to_string();
     let fixed = c.call("fix_all", json!({"root": hero})).unwrap();
-    assert_eq!(fixed["fixed"], 2);
+    assert_eq!(
+        fixed["fixed"], 3,
+        "background colour, hero padding, and the h1's UA margin (21.44px) snapped to the grid"
+    );
     c.call(
         "set_style",
         json!({"ids": [hero], "css": {"column-gap": "{space.md}"}, "mode": "breakpoint:mobile"}),
@@ -352,9 +355,8 @@ fn agents_see_short_handles_and_can_pass_them_back() {
         "tools/call",
         json!({"name": "get_node", "arguments": {"id": card}}),
     );
-    assert_eq!(
-        text(&r)["parent"].as_str().unwrap().len() < 26,
-        true,
+    assert!(
+        text(&r)["parent"].as_str().unwrap().starts_with('@'),
         "parent ids are shortened too"
     );
     let t = c

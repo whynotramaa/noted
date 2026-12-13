@@ -113,7 +113,7 @@ pub fn tokens_css(doc: &Doc) -> String {
 }
 
 pub const RESET_LAYER: &str = "omarki-reset";
-const RESET: &str = "@layer omarki-reset {\n  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }\n  img, svg { display: block; max-width: 100%; }\n  button { font: inherit; color: inherit; background: none; border: none; text-align: inherit; }\n}\n";
+const RESET: &str = "@layer omarki-reset {\n  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }\n  img, svg { display: block; max-width: 100%; }\n  h1, h2, h3, h4, h5, h6 { font-size: inherit; font-weight: inherit; }\n  button { font: inherit; color: inherit; background: none; border: none; text-align: inherit; }\n}\n";
 
 struct Exporter<'a> {
     doc: &'a Doc,

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use omarki_core::{
     Axis, Braces, ComponentId, ComponentSet, Doc, Node, NodeId, NodeKind, Op, Role, Style,
-    StyleKey, StylePatch, TextRun, TokenType, Tokens, Variant, build,
+    StylePatch, TextRun, TokenType, Tokens, Variant, build,
 };
 use omarki_html::{ExportOptions, from_html, react_component, to_html};
 use omarki_layout::{ApproxText, layout, responsive_sweep};
@@ -366,14 +366,14 @@ fn css_patch(a: &J) -> Result<StylePatch, String> {
             };
             patch
                 .set
-                .set_css(k, &text, &Braces)
+                .apply_css(k, &text, &Braces)
                 .map_err(|e| format!("`{k}`: {e}"))?;
         }
     }
     for k in strings(a, "unset") {
-        patch.unset.push(
-            StyleKey::from_css_name(&k).ok_or_else(|| format!("unknown CSS property `{k}`"))?,
-        );
+        patch
+            .unset
+            .extend(Style::longhands(&k).ok_or_else(|| format!("unknown CSS property `{k}`"))?);
     }
     Ok(patch)
 }

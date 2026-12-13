@@ -31,9 +31,13 @@ scraper = "0.29"
 rusqlite = { version = "0.44", features = ["bundled"] }
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
 toml = "0.9"
 rand = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.release]
+debug = "line-tables-only"

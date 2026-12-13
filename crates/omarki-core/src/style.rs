@@ -228,6 +228,99 @@ pub struct StylePatch {
     pub unset: Vec<StyleKey>,
 }
 
+/// Shorthands that expand exactly onto longhand fields. Anything else stays unknown on purpose.
+pub const SHORTHANDS: &[&str] = &["gap", "flex", "inset", "flex-flow", "background-color"];
+
+impl Style {
+    /// The fields a property name sets: itself for a longhand, its parts for a supported shorthand.
+    pub fn longhands(name: &str) -> Option<Vec<StyleKey>> {
+        use StyleKey::*;
+        Some(match name {
+            "gap" => vec![RowGap, ColumnGap],
+            "flex" => vec![FlexGrow, FlexShrink, FlexBasis],
+            "inset" => vec![Top, Right, Bottom, Left],
+            "flex-flow" => vec![FlexDirection, FlexWrap],
+            "background-color" => vec![Background],
+            n => vec![StyleKey::from_css_name(n)?],
+        })
+    }
+
+    /// Like `set_css`, but also takes the shorthands in `SHORTHANDS`. All parts are set, or none.
+    pub fn apply_css(
+        &mut self,
+        name: &str,
+        value: &str,
+        names: &dyn TokenNames,
+    ) -> Result<Vec<StyleKey>, CssError> {
+        let parts: Vec<String> = split_top(value.trim(), ' ')
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        let bad = || CssError::Invalid("shorthand", format!("{name}: {value}"));
+        let mut t = Style::default();
+        let set = |t: &mut Style, k: &str, v: &str| t.set_css(k, v, names);
+        match name {
+            "gap" => match parts.as_slice() {
+                [a] => {
+                    set(&mut t, "row-gap", a)?;
+                    set(&mut t, "column-gap", a)?;
+                }
+                [a, b] => {
+                    set(&mut t, "row-gap", a)?;
+                    set(&mut t, "column-gap", b)?;
+                }
+                _ => return Err(bad()),
+            },
+            "inset" => {
+                let (top, right, bottom, left) = match parts.as_slice() {
+                    [a] => (a, a, a, a),
+                    [a, b] => (a, b, a, b),
+                    [a, b, c] => (a, b, c, b),
+                    [a, b, c, d] => (a, b, c, d),
+                    _ => return Err(bad()),
+                };
+                set(&mut t, "top", top)?;
+                set(&mut t, "right", right)?;
+                set(&mut t, "bottom", bottom)?;
+                set(&mut t, "left", left)?;
+            }
+            "flex" => {
+                let num = |s: &str| s.parse::<f32>().is_ok();
+                let (g, sh, b) = match parts.as_slice() {
+                    [k] if k == "none" => ("0", "0", "auto"),
+                    [k] if k == "auto" => ("1", "1", "auto"),
+                    [k] if k == "initial" => ("0", "1", "auto"),
+                    [g] if num(g) => (g.as_str(), "1", "0%"),
+                    [b] => ("1", "1", b.as_str()),
+                    [g, s] if num(g) && num(s) => (g.as_str(), s.as_str(), "0%"),
+                    [g, b] if num(g) => (g.as_str(), "1", b.as_str()),
+                    [g, s, b] => (g.as_str(), s.as_str(), b.as_str()),
+                    _ => return Err(bad()),
+                };
+                set(&mut t, "flex-grow", g)?;
+                set(&mut t, "flex-shrink", sh)?;
+                set(&mut t, "flex-basis", b)?;
+            }
+            "flex-flow" => {
+                if parts.is_empty() || parts.len() > 2 {
+                    return Err(bad());
+                }
+                for p in &parts {
+                    if set(&mut t, "flex-direction", p).is_err() {
+                        set(&mut t, "flex-wrap", p)?;
+                    }
+                }
+            }
+            "background-color" => {
+                set(&mut t, "background", value)?;
+            }
+            _ => return self.set_css(name, value, names).map(|k| vec![k]),
+        }
+        self.merge(&t);
+        Ok(t.keys())
+    }
+}
+
 #[allow(clippy::borrowed_box)]
 fn is_empty_boxed(s: &Box<Style>) -> bool {
     s.is_empty()
@@ -274,6 +367,33 @@ impl StylePatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shorthands_expand_onto_longhands() {
+        let mut s = Style::default();
+        s.apply_css("gap", "8px {space.md}", &Braces).unwrap();
+        assert_eq!(s.get_css(StyleKey::RowGap, &Braces).unwrap(), "8px");
+        assert_eq!(
+            s.get_css(StyleKey::ColumnGap, &Braces).unwrap(),
+            "{space.md}"
+        );
+        s.apply_css("flex", "1", &Braces).unwrap();
+        assert_eq!(s.get_css(StyleKey::FlexBasis, &Braces).unwrap(), "0%");
+        s.apply_css("inset", "0 4px", &Braces).unwrap();
+        assert_eq!(s.get_css(StyleKey::Left, &Braces).unwrap(), "4px");
+        s.apply_css("flex-flow", "wrap column", &Braces).unwrap();
+        assert_eq!(
+            s.get_css(StyleKey::FlexDirection, &Braces).unwrap(),
+            "column"
+        );
+        let before = s.clone();
+        assert!(
+            s.apply_css("inset", "1px 2px 3px 4px 5px", &Braces)
+                .is_err()
+        );
+        assert!(s.apply_css("gap", "8px nonsense", &Braces).is_err());
+        assert_eq!(s, before, "a bad shorthand sets nothing");
+    }
 
     #[test]
     fn json_uses_css_property_names() {

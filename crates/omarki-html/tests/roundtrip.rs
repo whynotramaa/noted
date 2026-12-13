@@ -280,3 +280,32 @@ fn imports_hand_written_html_with_vars() {
     target.apply(&op).unwrap();
     assert_eq!(target.len(), 4);
 }
+
+#[test]
+fn foreign_html_bakes_browser_defaults_and_shorthands() {
+    let doc = Doc::new("t");
+    let r = from_html(
+        r#"<style>.col { display: flex; flex-direction: column; gap: 24px 8px; }</style>
+<div class="col"><h1>Title</h1><h5 style="font-size: 20px">Small</h5><p>Body</p><ul><li>One</li></ul></div>"#,
+        &doc,
+    );
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let css = |name: &str, k: StyleKey| {
+        r.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .and_then(|n| n.style.get_css(k, &omarki_core::css::Braces))
+    };
+    assert_eq!(css("col", StyleKey::RowGap).as_deref(), Some("24px"));
+    assert_eq!(css("col", StyleKey::ColumnGap).as_deref(), Some("8px"));
+    assert_eq!(css("h1", StyleKey::FontSize).as_deref(), Some("32px"));
+    assert_eq!(css("h1", StyleKey::FontWeight).as_deref(), Some("700"));
+    assert_eq!(css("h1", StyleKey::Margin).as_deref(), Some("21.44px 0"));
+    assert_eq!(
+        css("h5", StyleKey::Margin).as_deref(),
+        Some("33.4px 0"),
+        "em margins follow the author's font size"
+    );
+    assert_eq!(css("p", StyleKey::Margin).as_deref(), Some("16px 0"));
+    assert_eq!(css("ul", StyleKey::Padding).as_deref(), Some("0 0 0 40px"));
+}

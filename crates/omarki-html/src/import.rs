@@ -164,7 +164,7 @@ impl Importer<'_> {
             if k.starts_with("--") {
                 continue;
             }
-            if let Err(e) = style.set_css(k, v, &self.names) {
+            if let Err(e) = style.apply_css(k, v, &self.names) {
                 self.warnings.insert(format!("{ctx}: {e}"));
             }
         }
@@ -289,7 +289,11 @@ impl Importer<'_> {
 
     fn element(&mut self, el: &ElementRef, parent: Option<NodeId>, order: String) {
         let tag = el.value().name().to_string();
-        let (style, modes) = self.style_for(el);
+        let (mut style, modes) = self.style_for(el);
+        // Our own exports already carry every style explicitly; only foreign HTML leans on the browser.
+        if el.value().attr("data-omarki-id").is_none() {
+            ua_block(&tag, &mut style);
+        }
         let id = self.id_for(el);
         let name = Self::name_for(el);
         let mut role = Role::from_tag(&tag);
@@ -400,6 +404,41 @@ impl Importer<'_> {
     }
 }
 
+/// Chrome's UA defaults for block tags, baked into real styles so the canvas, which has no UA
+/// stylesheet, sees what a browser shows. Only fills what the author left unset. `em` margins
+/// follow the element's own final font size; inherited sizes are assumed to be the 16px default.
+fn ua_block(tag: &str, style: &mut Style) {
+    let (size_em, margin_em, bold) = match tag {
+        "h1" => (Some(2.0), 0.67, true),
+        "h2" => (Some(1.5), 0.83, true),
+        "h3" => (Some(1.17), 1.0, true),
+        "h4" => (Some(1.0), 1.33, true),
+        "h5" => (Some(0.83), 1.67, true),
+        "h6" => (Some(0.67), 2.33, true),
+        "p" | "ul" | "ol" | "dl" => (None, 1.0, false),
+        _ => return,
+    };
+    let px = |v: f32| format!("{}px", (v * 100.0).round() / 100.0);
+    if let Some(em) = size_em
+        && style.font_size.is_none()
+    {
+        let _ = style.apply_css("font-size", &px(16.0 * em), &Braces);
+    }
+    if bold && style.font_weight.is_none() {
+        let _ = style.apply_css("font-weight", "700", &Braces);
+    }
+    let fs = style
+        .get_css(omarki_core::StyleKey::FontSize, &Braces)
+        .and_then(|v| v.strip_suffix("px")?.parse::<f32>().ok())
+        .unwrap_or(16.0 * size_em.unwrap_or(1.0));
+    if style.margin.is_none() {
+        let _ = style.apply_css("margin", &format!("{} 0px", px(margin_em * fs)), &Braces);
+    }
+    if matches!(tag, "ul" | "ol") && style.padding.is_none() {
+        let _ = style.apply_css("padding", "0px 0px 0px 40px", &Braces);
+    }
+}
+
 fn ua_inline(tag: &str) -> Style {
     let decl = match tag {
         "em" | "i" => Some(("font-style", "italic")),
@@ -411,7 +450,7 @@ fn ua_inline(tag: &str) -> Style {
     };
     let mut s = Style::default();
     if let Some((k, v)) = decl {
-        let _ = s.set_css(k, v, &Braces);
+        let _ = s.apply_css(k, v, &Braces);
     }
     s
 }
