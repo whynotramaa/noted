@@ -1,0 +1,20 @@
+{
+  "name": "@noted/design-system",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Noted design system: tokens, Matter type, Rune icons, Inkfolk avatars, components and motion.",
+  "exports": {
+    "./tokens.css": "./src/css/tokens.css",
+    "./styles.css": "./src/css/index.css",
+    "./tokens": "./src/js/tokens.js",
+    ".": "./src/js/index.js"
+  },
+  "scripts": {
+    "tokens": "node scripts/build-tokens.mjs",
+    "dev": "node scripts/serve.mjs"
+  },
+  "dependencies": {
+    "runeicons": "0.1.0"
+  }
+}
