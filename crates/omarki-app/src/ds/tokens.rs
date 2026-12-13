@@ -217,6 +217,15 @@ impl Theme {
         }
     }
 
+    /// `--icon-tone-mix`, the share of the icon colour its duotone layer gets.
+    pub fn tone_mix(&self) -> f32 {
+        json()["theme"][self.mode.key()]["icon-tone-mix"]
+            .as_str()
+            .and_then(|v| v.trim().strip_suffix('%')?.parse::<f32>().ok())
+            .map(|p| p / 100.0)
+            .expect("theme icon-tone-mix is a percentage")
+    }
+
     /// A semantic colour such as `bg-app` or `text-secondary`.
     pub fn color(&self, name: &str) -> Hsla {
         *self

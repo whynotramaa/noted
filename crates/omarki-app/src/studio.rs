@@ -1,0 +1,1250 @@
+//! The studio window: toolbar, layers, canvas, inspector. It holds no document logic: every change
+//! is an `Op` through the `Editor`, and layout runs on a background thread.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, actions, canvas, div, point, px,
+    uniform_list,
+};
+use omarki_core::{
+    Author, Braces, Doc, Editor, Node, NodeId, NodeKind, Op, Style, StyleKey, StylePatch, TxnId,
+    build,
+};
+use omarki_layout::LayoutResult;
+
+use crate::canvas::{self, Chrome, GpuiText, View};
+use crate::ds::icons::icon;
+use crate::ds::tokens::{Mode, Theme};
+use crate::ds::ui::{self, TextStyled, Variant};
+
+actions!(
+    studio,
+    [
+        Undo,
+        Redo,
+        Delete,
+        SelectParent,
+        ZoomIn,
+        ZoomOut,
+        ZoomFit,
+        ToggleTheme,
+        ToolSelect,
+        ToolFrame,
+        ToolText,
+        ToolHand,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-z", Undo, Some("Studio")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("Studio")),
+        KeyBinding::new("ctrl-y", Redo, Some("Studio")),
+        KeyBinding::new("backspace", Delete, Some("Studio")),
+        KeyBinding::new("delete", Delete, Some("Studio")),
+        KeyBinding::new("escape", SelectParent, Some("Studio")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("Studio")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("Studio")),
+        KeyBinding::new("shift-1", ZoomFit, Some("Studio")),
+        KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("Studio")),
+        KeyBinding::new("v", ToolSelect, Some("Studio")),
+        KeyBinding::new("f", ToolFrame, Some("Studio")),
+        KeyBinding::new("t", ToolText, Some("Studio")),
+        KeyBinding::new("h", ToolHand, Some("Studio")),
+    ]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Frame,
+    Text,
+    Hand,
+}
+
+const TOOLS: [(Tool, &str, &str); 4] = [
+    (Tool::Select, "pointer", "V"),
+    (Tool::Frame, "frame", "F"),
+    (Tool::Text, "text", "T"),
+    (Tool::Hand, "hand", "H"),
+];
+
+/// A drag on an inspector label, Figma-style: horizontal motion changes every length in the value.
+struct Scrub {
+    node: NodeId,
+    key: &'static str,
+    start_x: Pixels,
+    start: String,
+    step: f32,
+    txn: TxnId,
+}
+
+struct Row {
+    id: NodeId,
+    depth: usize,
+    name: SharedString,
+    icon: &'static str,
+    parent: bool,
+}
+
+pub struct Studio {
+    th: Theme,
+    chrome: Chrome,
+    editor: Editor,
+    me: Author,
+    page: NodeId,
+    title: SharedString,
+    layout: Option<Arc<LayoutResult>>,
+    _relayout: Option<Task<()>>,
+    layout_ms: f32,
+    selected: Option<NodeId>,
+    hovered: Option<NodeId>,
+    zoom: f32,
+    pan: Point<Pixels>,
+    fitted: bool,
+    canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    drag_pan: Option<Point<Pixels>>,
+    tool: Tool,
+    left_tab: usize,
+    collapsed: HashSet<NodeId>,
+    rows: Rc<Vec<Row>>,
+    focus: FocusHandle,
+    scrub: Option<Scrub>,
+    text: Arc<GpuiText>,
+}
+
+fn kind_icon(k: &NodeKind) -> &'static str {
+    match k {
+        NodeKind::Page => "file",
+        NodeKind::Text { .. } => "text",
+        NodeKind::Image { .. } => "image",
+        NodeKind::Instance { .. } => "component",
+        NodeKind::Vector { .. } => "edit",
+        _ => "frame",
+    }
+}
+
+fn kind_label(k: &NodeKind) -> &'static str {
+    match k {
+        NodeKind::Page => "Page",
+        NodeKind::Text { .. } => "Text",
+        NodeKind::Image { .. } => "Image",
+        NodeKind::Instance { .. } => "Instance",
+        NodeKind::Vector { .. } => "Vector",
+        _ => "Frame",
+    }
+}
+
+/// Adds `delta` to every number in a CSS value, keeping units, never below zero.
+fn nudge_css(value: &str, delta: f32) -> String {
+    let mut out = String::new();
+    let mut num = String::new();
+    let flush = |num: &mut String, out: &mut String| {
+        if let Ok(v) = num.parse::<f32>() {
+            let n = (v + delta).max(0.0);
+            let s = format!("{:.2}", n);
+            out.push_str(s.trim_end_matches('0').trim_end_matches('.'));
+        } else {
+            out.push_str(num);
+        }
+        num.clear();
+    };
+    for c in value.chars() {
+        if c.is_ascii_digit() || c == '.' || (c == '-' && num.is_empty()) {
+            num.push(c);
+        } else {
+            flush(&mut num, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut num, &mut out);
+    out
+}
+
+impl Studio {
+    pub fn new(
+        doc: Doc,
+        page: NodeId,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let th = Theme::new(Mode::Dark);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut s = Studio {
+            chrome: Chrome::new(&th),
+            th,
+            editor: Editor::new(doc),
+            me: Author::Human {
+                id: "usr_local".into(),
+            },
+            page,
+            title: title.to_string().into(),
+            layout: None,
+            _relayout: None,
+            layout_ms: 0.0,
+            selected: None,
+            hovered: None,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            fitted: false,
+            canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            drag_pan: None,
+            tool: Tool::Select,
+            left_tab: 0,
+            collapsed: HashSet::new(),
+            rows: Rc::new(Vec::new()),
+            focus,
+            scrub: None,
+            text: Arc::new(GpuiText::new(cx.text_system().clone())),
+        };
+        s.changed(cx);
+        s
+    }
+
+    fn doc(&self) -> &Doc {
+        &self.editor.doc
+    }
+
+    /// After any change: rebuild the layer rows now, lay out on a background thread.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_rows();
+        let doc = self.editor.doc.clone();
+        let page = self.page;
+        let m = self.text.clone();
+        let job = cx.background_spawn(async move {
+            let t = std::time::Instant::now();
+            let r = omarki_layout::layout_for_paint(&doc, page, 1280.0, None, &[], &*m);
+            (r, t.elapsed().as_secs_f32() * 1000.0)
+        });
+        self._relayout = Some(cx.spawn(async move |this, cx| {
+            let (r, ms) = job.await;
+            let _ = this.update(cx, |s, cx| {
+                s.layout = r.map(Arc::new);
+                s.layout_ms = ms;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn rebuild_rows(&mut self) {
+        let mut rows = Vec::new();
+        let doc = &self.editor.doc;
+        let mut stack: Vec<(NodeId, usize)> = doc
+            .children(Some(self.page))
+            .into_iter()
+            .rev()
+            .map(|c| (c, 0))
+            .collect();
+        while let Some((id, depth)) = stack.pop() {
+            let Some(n) = doc.node(id) else { continue };
+            let kids = doc.children(Some(id));
+            rows.push(Row {
+                id,
+                depth,
+                name: n.name.clone().into(),
+                icon: kind_icon(&n.kind),
+                parent: !kids.is_empty(),
+            });
+            if !self.collapsed.contains(&id) {
+                stack.extend(kids.into_iter().rev().map(|c| (c, depth + 1)));
+            }
+        }
+        self.rows = Rc::new(rows);
+    }
+
+    fn edit(&mut self, label: &str, ops: Vec<Op>, cx: &mut Context<Self>) {
+        if ops.is_empty() {
+            return;
+        }
+        if self.editor.transact(self.me.clone(), label, ops).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn select(&mut self, id: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.selected = id;
+            if let Some(id) = id {
+                let mut changed = false;
+                for a in self.editor.doc.ancestors(id) {
+                    changed |= self.collapsed.remove(&a);
+                }
+                if changed {
+                    self.rebuild_rows();
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    fn view(&self) -> View {
+        let b = self.canvas_bounds.get();
+        View {
+            origin: b.origin + self.pan,
+            zoom: self.zoom,
+        }
+    }
+
+    fn fit(&mut self) {
+        let b = self.canvas_bounds.get();
+        let Some(root) = self.layout.as_ref().and_then(|l| l.boxes.first()) else {
+            return;
+        };
+        if b.size.width <= px(0.) {
+            return;
+        }
+        let margin = f32::from(self.th.comp_px("canvas", "margin"));
+        let w = f32::from(b.size.width) - margin * 2.0;
+        self.zoom = (w / root.w).clamp(self.zoom_limit("zoom-min"), 1.0);
+        let x = (f32::from(b.size.width) - root.w * self.zoom) / 2.0;
+        self.pan = point(px(x), px(margin * 0.75));
+        self.fitted = true;
+    }
+
+    fn zoom_limit(&self, k: &str) -> f32 {
+        match self.th.comp("canvas", k) {
+            crate::ds::tokens::Tok::Number(v) => v,
+            other => panic!("canvas.{k}: {other:?}"),
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let (lo, hi) = (self.zoom_limit("zoom-min"), self.zoom_limit("zoom-max"));
+        let z = (self.zoom * factor).clamp(lo, hi);
+        let origin = self.canvas_bounds.get().origin + self.pan;
+        let (dx, dy) = (
+            f32::from(anchor.x - origin.x) / self.zoom,
+            f32::from(anchor.y - origin.y) / self.zoom,
+        );
+        self.pan.x = anchor.x - self.canvas_bounds.get().origin.x - px(dx * z);
+        self.pan.y = anchor.y - self.canvas_bounds.get().origin.y - px(dy * z);
+        self.zoom = z;
+        cx.notify();
+    }
+
+    fn center(&self) -> Point<Pixels> {
+        let b = self.canvas_bounds.get();
+        b.origin + point(b.size.width / 2., b.size.height / 2.)
+    }
+
+    // ---- actions ----
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.undo(&self.me).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.redo(&self.me).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let parent = self.doc().node(id).and_then(|n| n.parent);
+        self.edit("Delete", vec![Op::Delete { id }], cx);
+        self.selected = parent.filter(|p| *p != self.page);
+    }
+
+    fn select_parent(&mut self, _: &SelectParent, _: &mut Window, cx: &mut Context<Self>) {
+        let parent = self
+            .selected
+            .and_then(|id| self.doc().node(id))
+            .and_then(|n| n.parent)
+            .filter(|p| *p != self.page);
+        self.select(parent, cx);
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        let step = self.zoom_limit("zoom-step");
+        self.zoom_by(step, self.center(), cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        let step = self.zoom_limit("zoom-step");
+        self.zoom_by(1.0 / step, self.center(), cx);
+    }
+
+    fn zoom_fit(&mut self, _: &ZoomFit, _: &mut Window, cx: &mut Context<Self>) {
+        self.fit();
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+        let mode = match self.th.mode {
+            Mode::Dark => Mode::Light,
+            Mode::Light => Mode::Dark,
+        };
+        self.th = Theme::new(mode);
+        self.chrome = Chrome::new(&self.th);
+        cx.notify();
+    }
+
+    fn set_tool(&mut self, t: Tool, cx: &mut Context<Self>) {
+        self.tool = t;
+        cx.notify();
+    }
+
+    /// Frame and Text tools drop a new node into the selection (or the page's first frame).
+    fn place(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        let parent = self
+            .selected
+            .filter(|id| matches!(self.doc().node(*id).map(|n| &n.kind), Some(NodeKind::Frame)))
+            .or_else(|| self.doc().children(Some(self.page)).first().copied());
+        let mut style = Style::default();
+        let node = match self.tool {
+            Tool::Frame => {
+                for (k, v) in [
+                    ("width", "160px"),
+                    ("height", "120px"),
+                    ("border-radius", "12px"),
+                    ("background", "#d9d6ff"),
+                ] {
+                    let _ = style.apply_css(k, v, &Braces);
+                }
+                Node::new(NodeKind::Frame, "Frame")
+            }
+            Tool::Text => Node::new(
+                NodeKind::Text {
+                    runs: vec![omarki_core::TextRun {
+                        text: "Text".into(),
+                        style: Style::default(),
+                    }],
+                },
+                "Text",
+            ),
+            _ => return,
+        };
+        let _ = at;
+        let mut node = node;
+        node.style = style;
+        let id = node.id;
+        let op = build::insert(self.doc(), parent, None, vec![node]);
+        self.edit("Insert", vec![op], cx);
+        self.selected = Some(id);
+        self.tool = Tool::Select;
+    }
+
+    // ---- canvas input ----
+
+    fn canvas_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.tool == Tool::Hand || e.button == MouseButton::Middle {
+            self.drag_pan = Some(e.position);
+            return;
+        }
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let (x, y) = self.view().to_design(e.position);
+        match self.tool {
+            Tool::Frame | Tool::Text => self.place((x, y), cx),
+            _ => {
+                let hit = canvas::hit(&layout, x, y)
+                    .filter(|id| Some(*id) != layout.boxes.first().map(|b| b.source));
+                self.select(hit, cx);
+            }
+        }
+    }
+
+    fn canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last) = self.drag_pan {
+            self.pan += e.position - last;
+            self.drag_pan = Some(e.position);
+            cx.notify();
+            return;
+        }
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let (x, y) = self.view().to_design(e.position);
+        let h = canvas::hit(&layout, x, y);
+        if h != self.hovered {
+            self.hovered = h;
+            cx.notify();
+        }
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let d = match e.delta {
+            ScrollDelta::Pixels(p) => p,
+            ScrollDelta::Lines(l) => point(px(l.x * 40.), px(l.y * 40.)),
+        };
+        if e.modifiers.control || e.modifiers.platform {
+            let f = (1.0 + f32::from(d.y) / 400.0).clamp(0.5, 2.0);
+            self.zoom_by(f, e.position, cx);
+        } else {
+            self.pan += d;
+            cx.notify();
+        }
+    }
+
+    // ---- inspector scrubbing ----
+
+    fn scrub_start(&mut self, key: &'static str, step: f32, x: Pixels) {
+        let Some(id) = self.selected else { return };
+        let Some(k) = StyleKey::from_css_name(key) else {
+            return;
+        };
+        let Some(start) = self
+            .doc()
+            .node(id)
+            .and_then(|n| n.style.get_css(k, &Braces))
+        else {
+            return;
+        };
+        if start.contains('{') {
+            return; // A token reference is edited by picking a token, never by dragging.
+        }
+        let txn = self.editor.begin(self.me.clone(), format!("Change {key}"));
+        self.scrub = Some(Scrub {
+            node: id,
+            key,
+            start_x: x,
+            start,
+            step,
+            txn,
+        });
+    }
+
+    fn scrub_move(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(s) = &self.scrub else { return };
+        let delta = (f32::from(x - s.start_x) / 2.0).round() * s.step;
+        let value = nudge_css(&s.start, delta);
+        let mut style = Style::default();
+        if style.apply_css(s.key, &value, &Braces).is_err() {
+            return;
+        }
+        let op = Op::SetStyle {
+            id: s.node,
+            mode: None,
+            patch: StylePatch::set(style),
+        };
+        if self.editor.apply(s.txn, op).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn scrub_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.scrub.take() {
+            let _ = self.editor.commit(s.txn);
+            self.changed(cx);
+        }
+    }
+
+    // ---- rendering ----
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let th = &self.th;
+        let mix = th.tone_mix();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(th.layout("toolbar-height"))
+            .px(th.space("3"))
+            .gap(th.space("2"))
+            .bg(th.color("bg-app"))
+            .border_b(th.border_width("thin"))
+            .border_color(th.color("border-subtle"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(th.space("2"))
+                    .w(th.layout("sidebar-width") - th.space("3"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(th.size("control-sm"))
+                            .rounded(th.radius("md"))
+                            .bg(th.color("action-primary"))
+                            .child(icon(
+                                "layers",
+                                th.size("icon-sm"),
+                                th.color("text-on-accent"),
+                                mix,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .t(th, "label")
+                                    .text_color(th.color("text-primary"))
+                                    .child(self.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .t(th, "micro")
+                                    .text_color(th.color("text-tertiary"))
+                                    .child("Omarki Studio"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(th.space("1"))
+                    .p(th.space("0-5"))
+                    .rounded(th.radius("lg"))
+                    .border(th.border_width("thin"))
+                    .border_color(th.color("border-subtle"))
+                    .children(TOOLS.iter().map(|(t, name, _)| {
+                        let t = *t;
+                        ui::icon_button(th, ("tool", t as usize), name, self.tool == t)
+                            .on_click(cx.listener(move |s, _, _, cx| s.set_tool(t, cx)))
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                ui::icon_button(th, "undo", "undo", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx))),
+            )
+            .child(
+                ui::icon_button(th, "redo", "redo", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx))),
+            )
+            .child(
+                div()
+                    .w(th.border_width("thin"))
+                    .h(th.size("icon-lg"))
+                    .bg(th.color("border-default")),
+            )
+            .child(
+                div()
+                    .t(th, "caption")
+                    .text_color(th.color("text-secondary"))
+                    .min_w(th.space("12"))
+                    .flex()
+                    .justify_center()
+                    .child(format!("{}%", (self.zoom * 100.0).round())),
+            )
+            .child(
+                ui::icon_button(
+                    th,
+                    "theme",
+                    if th.mode == Mode::Dark { "moon" } else { "sun" },
+                    false,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx))),
+            )
+            .child(ui::button(
+                th,
+                "export",
+                "Export",
+                Some("download"),
+                Variant::Secondary,
+            ))
+            .child(ui::button(
+                th,
+                "share",
+                "Share",
+                Some("share"),
+                Variant::Primary,
+            ))
+    }
+
+    fn layers(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let th = &self.th;
+        let tabs = ui::tabs(th, "left-tabs", &["Layers", "Assets"], self.left_tab, {
+            let this = cx.entity().downgrade();
+            move |i, _, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    s.left_tab = i;
+                    cx.notify();
+                });
+            }
+        });
+        let rows = self.rows.clone();
+        let count = rows.len();
+        let selected = self.selected;
+        let hovered = self.hovered;
+        let collapsed = self.collapsed.clone();
+        let th2 = Theme::new(th.mode);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(th.layout("sidebar-width"))
+            .h_full()
+            .bg(th.color("bg-app"))
+            .border_r(th.border_width("thin"))
+            .border_color(th.color("border-subtle"))
+            .child(div().p(th.space("3")).child(tabs))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(th.space("4"))
+                    .pb(th.space("2"))
+                    .child(
+                        div()
+                            .t(th, "caption")
+                            .text_color(th.color("text-tertiary"))
+                            .child("Home"),
+                    )
+                    .child(
+                        div()
+                            .t(th, "caption")
+                            .text_color(th.color("text-tertiary"))
+                            .child(format!("{count} layers")),
+                    ),
+            )
+            .child(
+                uniform_list(
+                    "layers",
+                    count,
+                    cx.processor(move |_s, range: std::ops::Range<usize>, _w, cx| {
+                        let th = &th2;
+                        let mix = th.tone_mix();
+                        range
+                            .map(|i| {
+                                let r = &rows[i];
+                                let on = selected == Some(r.id);
+                                let hot = hovered == Some(r.id);
+                                let id = r.id;
+                                let open = !collapsed.contains(&r.id);
+                                let fg = if on {
+                                    th.color("text-primary")
+                                } else {
+                                    th.color("text-secondary")
+                                };
+                                let hover_bg = th.color("bg-hover");
+                                div()
+                                    .id(("row", i))
+                                    .mx(th.space("2"))
+                                    .h(th.comp_px("nav", "item-height") - th.space("1"))
+                                    .flex()
+                                    .items_center()
+                                    .gap(th.space("1-5"))
+                                    .pl(th.space("2") + th.space("4") * r.depth as f32)
+                                    .pr(th.space("2"))
+                                    .rounded(th.comp_px("nav", "item-radius"))
+                                    .border(th.border_width("thin"))
+                                    .border_color(if on {
+                                        th.comp_color("nav", "indicator-border")
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(on, |d| d.bg(th.comp_color("nav", "indicator-bg")))
+                                    .when(hot && !on, |d| d.bg(hover_bg))
+                                    .hover(move |d| d.bg(hover_bg))
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(move |s, _, _, cx| s.select(Some(id), cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("twist", i))
+                                            .size(th.size("icon-xs"))
+                                            .flex_none()
+                                            .when(r.parent, |d| {
+                                                d.child(icon(
+                                                    if open {
+                                                        "chevron-down"
+                                                    } else {
+                                                        "chevron-right"
+                                                    },
+                                                    th.size("icon-xs"),
+                                                    th.color("text-tertiary"),
+                                                    mix,
+                                                ))
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    if !s.collapsed.remove(&id) {
+                                                        s.collapsed.insert(id);
+                                                    }
+                                                    s.rebuild_rows();
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                }))
+                                            }),
+                                    )
+                                    .child(icon(
+                                        r.icon,
+                                        th.size("icon-sm"),
+                                        if on {
+                                            th.color("accent")
+                                        } else {
+                                            th.color("icon-secondary")
+                                        },
+                                        mix,
+                                    ))
+                                    .child(
+                                        div()
+                                            .t(th, "body-sm")
+                                            .text_color(fg)
+                                            .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .truncate()
+                                            .child(r.name.clone()),
+                                    )
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1(),
+            )
+    }
+
+    fn field(
+        &self,
+        label: &'static str,
+        key: &'static str,
+        step: f32,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let th = &self.th;
+        let scrubbing = self.scrub.as_ref().is_some_and(|s| s.key == key);
+        let token = value.contains('{');
+        div()
+            .flex()
+            .items_center()
+            .gap(th.space("2"))
+            .child(
+                div()
+                    .id(gpui::ElementId::Name(format!("scrub-{key}").into()))
+                    .w(th.space("20"))
+                    .flex_none()
+                    .t(th, "caption")
+                    .text_color(if scrubbing {
+                        th.color("accent")
+                    } else {
+                        th.color("text-tertiary")
+                    })
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.scrub_start(key, step, e.position.x);
+                            cx.notify();
+                        }),
+                    )
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .h(th.size("control-sm"))
+                    .px(th.space("2-5"))
+                    .rounded(th.comp_px("input", "radius-sm"))
+                    .bg(th.comp_color("input", "bg"))
+                    .border(th.border_width("thin"))
+                    .border_color(if scrubbing {
+                        th.comp_color("input", "border-focus")
+                    } else {
+                        th.comp_color("input", "border")
+                    })
+                    .t(th, "body-sm")
+                    .text_color(if token {
+                        th.color("accent")
+                    } else if value.is_empty() {
+                        th.comp_color("input", "placeholder")
+                    } else {
+                        th.comp_color("input", "fg")
+                    })
+                    .truncate()
+                    .child(if value.is_empty() {
+                        "auto".to_string()
+                    } else {
+                        value
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let th = &self.th;
+        let mut body: Vec<AnyElement> = Vec::new();
+        let node = self.selected.and_then(|id| self.doc().node(id)).cloned();
+        let css = |n: &Node, k: &str| {
+            StyleKey::from_css_name(k)
+                .and_then(|k| n.style.get_css(k, &Braces))
+                .unwrap_or_default()
+        };
+        match node {
+            None => {
+                body.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(th.space("3"))
+                        .px(th.space("6"))
+                        .py(th.space("16"))
+                        .child(icon("pointer", th.size("icon-2xl"), th.color("icon-secondary"), th.tone_mix()))
+                        .child(div().t(th, "label").text_color(th.color("text-primary")).child("Nothing selected"))
+                        .child(
+                            div()
+                                .t(th, "body-sm")
+                                .text_color(th.color("text-tertiary"))
+                                .text_center()
+                                .child("Click a layer on the canvas or in the list to edit its styles."),
+                        )
+                        .into_any_element(),
+                );
+            }
+            Some(n) => {
+                let bx = self
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.by_source(n.id))
+                    .cloned();
+                body.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(th.space("2-5"))
+                        .px(th.space("4"))
+                        .py(th.space("3"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(th.size("control-md"))
+                                .rounded(th.radius("lg"))
+                                .bg(th.color("accent-wash"))
+                                .child(icon(
+                                    kind_icon(&n.kind),
+                                    th.size("icon-md"),
+                                    th.color("accent"),
+                                    th.tone_mix(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .t(th, "label")
+                                        .text_color(th.color("text-primary"))
+                                        .truncate()
+                                        .child(n.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .t(th, "caption")
+                                        .text_color(th.color("text-tertiary"))
+                                        .child(match &bx {
+                                            Some(b) => format!(
+                                                "{} · {} × {}",
+                                                kind_label(&n.kind),
+                                                b.w.round(),
+                                                b.h.round()
+                                            ),
+                                            None => kind_label(&n.kind).to_string(),
+                                        }),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+                body.push(ui::divider(th).into_any_element());
+                body.push(
+                    ui::section(
+                        th,
+                        "Layout",
+                        vec![
+                            self.field("Width", "width", 1.0, css(&n, "width"), cx),
+                            self.field("Height", "height", 1.0, css(&n, "height"), cx),
+                            self.field(
+                                "Direction",
+                                "flex-direction",
+                                0.0,
+                                css(&n, "flex-direction"),
+                                cx,
+                            ),
+                            self.field("Gap", "row-gap", 1.0, css(&n, "row-gap"), cx),
+                            self.field("Padding", "padding", 1.0, css(&n, "padding"), cx),
+                        ],
+                    )
+                    .into_any_element(),
+                );
+                body.push(ui::divider(th).into_any_element());
+                let fill = css(&n, "background");
+                let swatch = bx
+                    .as_ref()
+                    .and_then(|b| b.paint.as_ref())
+                    .and_then(|p| p.fills.first().cloned());
+                body.push(
+                    ui::section(
+                        th,
+                        "Appearance",
+                        vec![
+                            self.field(
+                                "Radius",
+                                "border-radius",
+                                1.0,
+                                css(&n, "border-radius"),
+                                cx,
+                            ),
+                            self.field("Opacity", "opacity", 0.01, css(&n, "opacity"), cx),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(th.space("2"))
+                                .child(
+                                    div()
+                                        .w(th.space("20"))
+                                        .flex_none()
+                                        .t(th, "caption")
+                                        .text_color(th.color("text-tertiary"))
+                                        .child("Fill"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap(th.space("2"))
+                                        .h(th.size("control-sm"))
+                                        .px(th.space("2"))
+                                        .rounded(th.comp_px("input", "radius-sm"))
+                                        .bg(th.comp_color("input", "bg"))
+                                        .border(th.border_width("thin"))
+                                        .border_color(th.comp_color("input", "border"))
+                                        .when_some(swatch, |d, f| {
+                                            d.child(ui::color_swatch(
+                                                th,
+                                                match f {
+                                                    omarki_layout::paint::Fill::Solid(c) => {
+                                                        canvas::hsla(c)
+                                                    }
+                                                    omarki_layout::paint::Fill::Linear {
+                                                        from,
+                                                        ..
+                                                    } => canvas::hsla(from),
+                                                },
+                                                th.size("icon-sm"),
+                                            ))
+                                        })
+                                        .child(
+                                            div()
+                                                .t(th, "body-sm")
+                                                .text_color(if fill.is_empty() {
+                                                    th.comp_color("input", "placeholder")
+                                                } else {
+                                                    th.comp_color("input", "fg")
+                                                })
+                                                .truncate()
+                                                .child(if fill.is_empty() {
+                                                    "None".to_string()
+                                                } else {
+                                                    fill
+                                                }),
+                                        ),
+                                )
+                                .into_any_element(),
+                        ],
+                    )
+                    .into_any_element(),
+                );
+                if matches!(n.kind, NodeKind::Text { .. }) {
+                    body.push(ui::divider(th).into_any_element());
+                    body.push(
+                        ui::section(
+                            th,
+                            "Text",
+                            vec![
+                                self.field("Size", "font-size", 1.0, css(&n, "font-size"), cx),
+                                self.field(
+                                    "Weight",
+                                    "font-weight",
+                                    100.0,
+                                    css(&n, "font-weight"),
+                                    cx,
+                                ),
+                                self.field(
+                                    "Line height",
+                                    "line-height",
+                                    0.05,
+                                    css(&n, "line-height"),
+                                    cx,
+                                ),
+                                self.field("Colour", "color", 0.0, css(&n, "color"), cx),
+                            ],
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+        div()
+            .id("inspector")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(th.layout("inspector-width"))
+            .h_full()
+            .overflow_y_scroll()
+            .bg(th.color("bg-app"))
+            .border_l(th.border_width("thin"))
+            .border_color(th.color("border-subtle"))
+            .children(body)
+    }
+
+    fn status(&self) -> impl IntoElement + use<> {
+        let th = &self.th;
+        let nodes = self.doc().len();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(th.space("4"))
+            .h(th.size("control-sm"))
+            .px(th.space("3"))
+            .bg(th.color("bg-app"))
+            .border_t(th.border_width("thin"))
+            .border_color(th.color("border-subtle"))
+            .t(th, "caption")
+            .text_color(th.color("text-tertiary"))
+            .child(format!("{nodes} nodes"))
+            .child(format!("Layout {:.1} ms", self.layout_ms))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(th.space("1-5"))
+                    .child("Undo")
+                    .child(ui::kbd(th, "Ctrl Z")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(th.space("1-5"))
+                    .child("Fit")
+                    .child(ui::kbd(th, "Shift 1")),
+            )
+    }
+}
+
+impl Render for Studio {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.fitted && self.layout.is_some() && self.canvas_bounds.get().size.width > px(0.) {
+            self.fit();
+        }
+        let th = &self.th;
+        let layout = self.layout.clone();
+        let view = self.view();
+        let (sel, hov, chrome) = (self.selected, self.hovered, self.chrome);
+        let bounds_cell = self.canvas_bounds.clone();
+        let entity = cx.entity().downgrade();
+        let cursor = match self.tool {
+            Tool::Hand => CursorStyle::OpenHand,
+            Tool::Frame | Tool::Text => CursorStyle::Crosshair,
+            Tool::Select => CursorStyle::Arrow,
+        };
+        let canvas_area = div()
+            .id("canvas")
+            .flex_1()
+            .h_full()
+            .relative()
+            .bg(th.color("bg-canvas"))
+            .overflow_hidden()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::canvas_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::canvas_down))
+            .on_mouse_move(cx.listener(Self::canvas_move))
+            .on_scroll(cx.listener(Self::wheel))
+            .child(
+                canvas(
+                    move |b, _, cx| {
+                        if bounds_cell.get() != b {
+                            bounds_cell.set(b);
+                            let _ = entity.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                    move |b, _, window, cx| {
+                        if let Some(l) = &layout {
+                            canvas::paint(l, view, b, sel, hov, chrome, window, cx);
+                        }
+                    },
+                )
+                .size_full(),
+            );
+        div()
+            .key_context("Studio")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::select_parent))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::zoom_fit))
+            .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(|s, _: &ToolSelect, _, cx| s.set_tool(Tool::Select, cx)))
+            .on_action(cx.listener(|s, _: &ToolFrame, _, cx| s.set_tool(Tool::Frame, cx)))
+            .on_action(cx.listener(|s, _: &ToolText, _, cx| s.set_tool(Tool::Text, cx)))
+            .on_action(cx.listener(|s, _: &ToolHand, _, cx| s.set_tool(Tool::Hand, cx)))
+            .on_mouse_move(
+                cx.listener(|s, e: &MouseMoveEvent, _, cx| s.scrub_move(e.position.x, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _: &MouseUpEvent, _, cx| s.scrub_end(cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|s, _: &MouseUpEvent, _, _| s.drag_pan = None),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _: &MouseUpEvent, _, _| s.drag_pan = None),
+            )
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(th.color("bg-app"))
+            .text_color(th.color("text-primary"))
+            .font_family(crate::ds::fonts::SANS)
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.layers(cx))
+                    .child(canvas_area)
+                    .child(self.inspector(cx)),
+            )
+            .child(self.status())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nudge_css;
+
+    #[test]
+    fn nudging_keeps_units_and_floors_at_zero() {
+        assert_eq!(nudge_css("88px 48px 72px", 2.0), "90px 50px 74px");
+        assert_eq!(nudge_css("12px", -20.0), "0px");
+        assert_eq!(nudge_css("0.92", 0.03), "0.95");
+    }
+}

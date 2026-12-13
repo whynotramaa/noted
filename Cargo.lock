@@ -3999,7 +3999,11 @@ dependencies = [
  "env_logger",
  "gpui",
  "gpui_platform",
+ "log",
  "omarki-core",
+ "omarki-html",
+ "omarki-layout",
+ "omarki-store",
  "serde_json",
 ]
 

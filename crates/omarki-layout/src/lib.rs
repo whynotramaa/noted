@@ -18,6 +18,9 @@ pub struct LayoutBox {
     pub w: f32,
     pub h: f32,
     pub depth: usize,
+    /// Only filled by [`layout_for_paint`].
+    #[serde(skip)]
+    pub paint: Option<Box<paint::Paint>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -81,6 +84,7 @@ struct Ctx<'a> {
     doc: &'a Doc,
     modes: Vec<String>,
     tmodes: ActiveModes,
+    paint: bool,
 }
 
 impl Ctx<'_> {
@@ -288,6 +292,7 @@ fn to_taffy(s: &Style, kind: &NodeKind, cx: &Ctx) -> taffy::Style<String> {
 pub struct TextCtx {
     text: String,
     font_size: f32,
+    weight: u16,
     line_height: f32,
     letter_spacing: f32,
 }
@@ -322,9 +327,22 @@ fn text_ctx(n: &RNode, style: &Style, inherited: &Inherit, cx: &Ctx) -> Option<T
         .and_then(|v| cx.px(v))
         .and_then(|d| d.px())
         .unwrap_or(0.0);
+    let weight = match &*n.kind {
+        NodeKind::Text { runs } => runs.first().and_then(|r| match &r.style.font_weight {
+            Some(Value::Literal(w)) => Some(w.0),
+            _ => None,
+        }),
+        _ => None,
+    }
+    .or(match &style.font_weight {
+        Some(Value::Literal(w)) => Some(w.0),
+        _ => None,
+    })
+    .unwrap_or(inherited.weight);
     Some(TextCtx {
         text,
         font_size,
+        weight,
         line_height,
         letter_spacing,
     })
@@ -333,7 +351,9 @@ fn text_ctx(n: &RNode, style: &Style, inherited: &Inherit, cx: &Ctx) -> Option<T
 #[derive(Clone)]
 struct Inherit {
     font_size: f32,
+    weight: u16,
     line_height: Option<f32>,
+    text: paint::TextInherit,
 }
 
 fn build(
@@ -342,7 +362,7 @@ fn build(
     cx: &Ctx,
     inh: &Inherit,
     map: &mut Vec<(taffy::NodeId, usize, usize)>,
-    flat: &mut Vec<(String, NodeId, String)>,
+    flat: &mut Vec<Flat>,
     depth: usize,
 ) -> taffy::NodeId {
     let style = n.effective_style(&cx.modes);
@@ -366,9 +386,26 @@ fn build(
     if let Some(Value::Literal(LineHeight::Number(m))) = style.line_height {
         next.line_height = Some(m);
     }
+    if let Some(Value::Literal(w)) = &style.font_weight {
+        next.weight = w.0;
+    }
     let index = flat.len();
-    flat.push((n.key.clone(), n.source, n.name.to_string()));
-    let id = if let Some(tc) = text_ctx(n, &style, &next, cx) {
+    let tc = text_ctx(n, &style, &next, cx);
+    let paint = cx.paint.then(|| {
+        let r = paint::Resolve {
+            doc: cx.doc,
+            tmodes: &cx.tmodes,
+        };
+        let (fs, lh, ls) = tc
+            .as_ref()
+            .map(|t| (t.font_size, t.line_height, t.letter_spacing))
+            .unwrap_or((next.font_size, next.font_size * 1.2, 0.0));
+        let p = r.paint(&n.kind, &style, &inh.text, fs, lh, ls);
+        next.text = r.inherit(&style, &inh.text);
+        Box::new(p)
+    });
+    flat.push((n.key.clone(), n.source, n.name.to_string(), paint));
+    let id = if let Some(tc) = tc {
         tree.new_leaf_with_context(ts, tc).expect("taffy leaf")
     } else {
         let kids: Vec<taffy::NodeId> = n
@@ -382,6 +419,8 @@ fn build(
     id
 }
 
+type Flat = (String, NodeId, String, Option<Box<paint::Paint>>);
+
 /// Lays out `root` (usually a page or a top-level frame) at the given viewport size.
 pub fn layout(
     doc: &Doc,
@@ -391,6 +430,30 @@ pub fn layout(
     modes: &[String],
     measurer: &dyn TextMeasurer,
 ) -> Option<LayoutResult> {
+    layout_inner(doc, root, width, height, modes, measurer, false)
+}
+
+/// [`layout`] plus a resolved display list on every box, which is what the canvas paints.
+pub fn layout_for_paint(
+    doc: &Doc,
+    root: NodeId,
+    width: f32,
+    height: Option<f32>,
+    modes: &[String],
+    measurer: &dyn TextMeasurer,
+) -> Option<LayoutResult> {
+    layout_inner(doc, root, width, height, modes, measurer, true)
+}
+
+fn layout_inner(
+    doc: &Doc,
+    root: NodeId,
+    width: f32,
+    height: Option<f32>,
+    modes: &[String],
+    measurer: &dyn TextMeasurer,
+    paint: bool,
+) -> Option<LayoutResult> {
     let r = Resolver::new(doc).resolve(root)?;
     let mut all = breakpoint_modes(doc, width);
     all.extend(modes.iter().cloned());
@@ -398,6 +461,7 @@ pub fn layout(
         doc,
         tmodes: token_modes(&all),
         modes: all,
+        paint,
     };
     let mut tree: TaffyTree<TextCtx> = TaffyTree::new();
     let mut map = Vec::new();
@@ -408,7 +472,9 @@ pub fn layout(
         &cx,
         &Inherit {
             font_size: 16.0,
+            weight: 400,
             line_height: None,
+            text: paint::TextInherit::default(),
         },
         &mut map,
         &mut flat,
@@ -440,6 +506,7 @@ pub fn layout(
                     let (w, h) = measurer.measure(
                         &tc.text,
                         tc.font_size,
+                        tc.weight,
                         tc.line_height,
                         tc.letter_spacing,
                         max_w,
@@ -466,7 +533,7 @@ pub fn layout(
         let (ox, oy) = stack.last().map(|(_, x, y)| (*x, *y)).unwrap_or((0.0, 0.0));
         let (x, y) = (ox + l.location.x, oy + l.location.y);
         stack.push((*depth, x, y));
-        let (key, source, name) = flat[*idx].clone();
+        let (key, source, name, paint) = std::mem::take(&mut flat[*idx]);
         boxes[*idx] = Some(LayoutBox {
             key,
             source,
@@ -476,6 +543,7 @@ pub fn layout(
             w: l.size.width,
             h: l.size.height,
             depth: *depth,
+            paint,
         });
     }
     Some(LayoutResult {

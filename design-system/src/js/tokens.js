@@ -1436,6 +1436,76 @@ export const tokens = {
         "value": "var(--space-0)",
         "source": "{space.0}"
       }
+    },
+    "canvas": {
+      "selection": {
+        "value": "var(--accent)",
+        "source": "{color.accent}"
+      },
+      "selection-fg": {
+        "value": "var(--text-on-accent)",
+        "source": "{color.text-on-accent}"
+      },
+      "selection-width": {
+        "value": "var(--border-width-strong)",
+        "source": "{border-width.strong}"
+      },
+      "hover-width": {
+        "value": "var(--border-width-thin)",
+        "source": "{border-width.thin}"
+      },
+      "handle-size": {
+        "value": "7px",
+        "source": "7px"
+      },
+      "handle-radius": {
+        "value": "var(--radius-none)",
+        "source": "{radius.none}"
+      },
+      "handle-bg": {
+        "value": "var(--text-on-accent)",
+        "source": "{color.text-on-accent}"
+      },
+      "label-height": {
+        "value": "18px",
+        "source": "18px"
+      },
+      "label-radius": {
+        "value": "var(--radius-xs)",
+        "source": "{radius.xs}"
+      },
+      "label-padding-x": {
+        "value": "var(--space-1-5)",
+        "source": "{space.1-5}"
+      },
+      "label-offset": {
+        "value": "var(--space-2)",
+        "source": "{space.2}"
+      },
+      "label-font-size": {
+        "value": "var(--text-micro-size)",
+        "source": "{text.micro-size}"
+      },
+      "image-placeholder": {
+        "value": "var(--bg-selected)",
+        "source": "{color.bg-selected}"
+      },
+      "margin": {
+        "value": "var(--space-16)",
+        "source": "{space.16}"
+      },
+      "zoom-min": {
+        "value": "0.1",
+        "source": "0.1"
+      },
+      "zoom-max": {
+        "value": "8",
+        "source": "8"
+      },
+      "zoom-step": {
+        "value": "1.25",
+        "source": "1.25"
+      }
     }
   }
 };

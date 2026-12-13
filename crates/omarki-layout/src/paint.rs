@@ -53,6 +53,8 @@ pub struct Paint {
     pub opacity: f32,
     pub shadows: Vec<Shadow>,
     pub clip: bool,
+    /// Padding plus border per side (top, right, bottom, left): where content, and text, starts.
+    pub inset: [f32; 4],
     pub text: Option<PaintText>,
 }
 
@@ -87,15 +89,13 @@ impl Default for TextInherit {
     }
 }
 
-#[allow(dead_code)] // Called by `layout_for_paint`, which lands with the canvas painter.
 pub(crate) struct Resolve<'a> {
     pub doc: &'a Doc,
     pub tmodes: &'a ActiveModes,
 }
 
-#[allow(dead_code)]
 impl Resolve<'_> {
-    fn color(&self, v: &Value<Color>) -> Option<Color> {
+    pub fn color(&self, v: &Value<Color>) -> Option<Color> {
         match v {
             Value::Literal(c) => Some(*c),
             Value::Token(t) => self.doc.tokens.resolve_color(t, self.tmodes),
@@ -228,6 +228,13 @@ impl Resolve<'_> {
                         })
                     })
                     .collect();
+        }
+        if let Some(pad) = &style.padding {
+            p.inset =
+                [&pad.top, &pad.right, &pad.bottom, &pad.left].map(|v| self.px(v).unwrap_or(0.0));
+        }
+        if let Some((w, _)) = p.border {
+            p.inset = p.inset.map(|v| v + w);
         }
         p.clip = matches!(style.overflow, Some(o) if o != omarki_core::css::Overflow::Visible);
         if let NodeKind::Text { runs } = kind {

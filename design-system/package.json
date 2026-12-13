@@ -12,6 +12,7 @@
   },
   "scripts": {
     "tokens": "node scripts/build-tokens.mjs",
+    "app-icons": "node scripts/build-app-icons.mjs",
     "dev": "node scripts/serve.mjs"
   },
   "dependencies": {

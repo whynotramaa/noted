@@ -127,6 +127,22 @@ export const ICON_NAMES = {
   phone: ["messaging-phone", "glass-telephone"],
   server: ["code-server", "glass-server"],
   compass: ["code-compass", "glass-compass-round-2"],
+  // Studio tools and canvas.
+  undo: ["arrows-rotate-ccw", null],
+  redo: ["arrows-rotate-cw", null],
+  frame: ["layouts-layout-grid", null],
+  rectangle: ["indicators-square-stop", null],
+  ellipse: ["indicators-circle-dot", null],
+  text: ["messaging-message-square-text", "glass-file-text"],
+  hand: ["senses-hand", null],
+  move: ["arrows-move", null],
+  scissors: ["tools-scissors", null],
+  "hug-x": ["arrows-unfold-horizontal", null],
+  "hug-y": ["arrows-unfold-vertical", null],
+  "panel-left": ["layouts-panel-left", null],
+  "panel-right": ["layouts-panel-right-close", null],
+  "panel-bottom": ["layouts-panel-bottom", null],
+  component: ["other-puzzle", null],
 };
 
 const DUOTONE_STROKE = /#A4A5A6/gi;

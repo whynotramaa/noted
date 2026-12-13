@@ -12,9 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 omarki-core.workspace = true
+omarki-layout.workspace = true
+omarki-html.workspace = true
+omarki-store.workspace = true
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["x11"] }
 anyhow.workspace = true
+log = "0.4"
 serde_json.workspace = true
 env_logger = { version = "0.11", default-features = false }
 

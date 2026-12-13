@@ -1,0 +1,444 @@
+//! The design canvas. It paints the display list from `omarki-layout` and nothing else, so what the
+//! canvas shows, what `get_layout` reports and what exports produce come from one layout pass.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Corners, Font, FontStyle, FontWeight, Hsla, Pixels,
+    Point, Rgba, SharedString, StrikethroughStyle, TextRun, TextSystem, UnderlineStyle, Window,
+    font, linear_color_stop, linear_gradient, point, px, quad, size,
+};
+use omarki_core::NodeId;
+use omarki_core::css::TextAlign;
+use omarki_layout::paint::{Fill, Paint};
+use omarki_layout::{LayoutBox, LayoutResult, TextMeasurer};
+
+use crate::ds::fonts::SANS;
+
+/// Measures text with the real Matter metrics, off the UI thread, so layout wraps where paint wraps.
+/// Widths are cached per (weight, size, char) for the life of the studio: the platform shaper is
+/// only asked once per glyph, however often layout runs.
+pub struct GpuiText {
+    ts: Arc<TextSystem>,
+    font: Font,
+    widths: Mutex<HashMap<(u16, u32, char), f32>>,
+}
+
+impl GpuiText {
+    pub fn new(ts: Arc<TextSystem>) -> Self {
+        GpuiText {
+            ts,
+            font: font(SANS),
+            widths: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl TextMeasurer for GpuiText {
+    fn measure(
+        &self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        line_height: f32,
+        letter_spacing: f32,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let mut cache = self.widths.lock().unwrap_or_else(|e| e.into_inner());
+        let mut id = None;
+        let fs = px(font_size);
+        let mut w = |c: char| {
+            let key = (weight, font_size.to_bits(), c);
+            let base = *cache.entry(key).or_insert_with(|| {
+                let id = *id.get_or_insert_with(|| {
+                    self.ts.resolve_font(&Font {
+                        weight: FontWeight(weight as f32),
+                        ..self.font.clone()
+                    })
+                });
+                f32::from(self.ts.layout_width(id, fs, c))
+            });
+            base + letter_spacing
+        };
+        let space = w(' ');
+        let (mut widest, mut lines) = (0f32, 0usize);
+        for para in text.split('\n') {
+            let (mut line, mut n) = (0f32, 1usize);
+            for (i, word) in para.split(' ').enumerate() {
+                let ww: f32 = word.chars().map(&mut w).sum();
+                if i == 0 {
+                    line = ww;
+                } else if max_width.is_some_and(|m| line + space + ww > m + 0.01) {
+                    widest = widest.max(line);
+                    n += 1;
+                    line = ww;
+                } else {
+                    line += space + ww;
+                }
+            }
+            widest = widest.max(line);
+            lines += n;
+        }
+        (widest.ceil(), lines.max(1) as f32 * line_height)
+    }
+}
+
+pub fn hsla(c: omarki_core::Color) -> Hsla {
+    Rgba {
+        r: c.r as f32 / 255.0,
+        g: c.g as f32 / 255.0,
+        b: c.b as f32 / 255.0,
+        a: c.a as f32 / 255.0,
+    }
+    .into()
+}
+
+/// Canvas chrome colours, resolved from the theme once per frame.
+#[derive(Clone, Copy)]
+pub struct Chrome {
+    pub select: Hsla,
+    pub select_fg: Hsla,
+    pub handle: Hsla,
+    pub placeholder: Hsla,
+    pub page: Hsla,
+    pub select_w: Pixels,
+    pub hover_w: Pixels,
+    pub handle_size: Pixels,
+    pub handle_radius: Pixels,
+    pub label_h: Pixels,
+    pub label_radius: Pixels,
+    pub label_px: Pixels,
+    pub label_offset: Pixels,
+    pub label_font: Pixels,
+}
+
+impl Chrome {
+    pub fn new(th: &crate::ds::tokens::Theme) -> Self {
+        let c = |k| th.comp_color("canvas", k);
+        let l = |k| th.comp_px("canvas", k);
+        Chrome {
+            select: c("selection"),
+            select_fg: c("selection-fg"),
+            handle: c("handle-bg"),
+            placeholder: c("image-placeholder"),
+            page: gpui::white(),
+            select_w: l("selection-width"),
+            hover_w: l("hover-width"),
+            handle_size: l("handle-size"),
+            handle_radius: l("handle-radius"),
+            label_h: l("label-height"),
+            label_radius: l("label-radius"),
+            label_px: l("label-padding-x"),
+            label_offset: l("label-offset"),
+            label_font: l("label-font-size"),
+        }
+    }
+}
+
+/// Where the design sits on screen: `screen = origin + design * zoom`.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub origin: Point<Pixels>,
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn rect(self, b: &LayoutBox) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(
+                self.origin.x + px(b.x * self.zoom),
+                self.origin.y + px(b.y * self.zoom),
+            ),
+            size: size(px(b.w * self.zoom), px(b.h * self.zoom)),
+        }
+    }
+
+    pub fn to_design(self, p: Point<Pixels>) -> (f32, f32) {
+        (
+            f32::from(p.x - self.origin.x) / self.zoom,
+            f32::from(p.y - self.origin.y) / self.zoom,
+        )
+    }
+}
+
+/// The deepest box under a design-space point.
+pub fn hit(layout: &LayoutResult, x: f32, y: f32) -> Option<NodeId> {
+    layout
+        .boxes
+        .iter()
+        .filter(|b| x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)
+        .max_by_key(|b| b.depth)
+        .map(|b| b.source)
+}
+
+fn intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
+    let x0 = a.origin.x.max(b.origin.x);
+    let y0 = a.origin.y.max(b.origin.y);
+    let x1 = (a.origin.x + a.size.width).min(b.origin.x + b.size.width);
+    let y1 = (a.origin.y + a.size.height).min(b.origin.y + b.size.height);
+    Bounds {
+        origin: point(x0, y0),
+        size: size((x1 - x0).max(px(0.)), (y1 - y0).max(px(0.))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint(
+    layout: &LayoutResult,
+    view: View,
+    clip: Bounds<Pixels>,
+    selected: Option<NodeId>,
+    hovered: Option<NodeId>,
+    chrome: Chrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut clips: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+    for (i, b) in layout.boxes.iter().enumerate() {
+        while clips.last().is_some_and(|(d, _)| *d >= b.depth) {
+            clips.pop();
+        }
+        let mask = clips.last().map(|(_, c)| *c).unwrap_or(clip);
+        let rect = view.rect(b);
+        if intersect(rect, mask).size.width <= px(0.) && b.paint.as_ref().is_none_or(|p| !p.clip) {
+            continue;
+        }
+        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+            if i == 0 {
+                // A document's canvas is white unless it says otherwise, as in a browser.
+                window.paint_quad(quad(
+                    rect,
+                    px(0.),
+                    chrome.page,
+                    px(0.),
+                    gpui::transparent_black(),
+                    BorderStyle::Solid,
+                ));
+            }
+            if let Some(p) = &b.paint {
+                paint_box(p, rect, view.zoom, chrome, window, cx);
+            }
+        });
+        if b.paint.as_ref().is_some_and(|p| p.clip) {
+            clips.push((b.depth, intersect(rect, mask)));
+        }
+    }
+
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        if let Some(b) = hovered
+            .filter(|h| Some(*h) != selected)
+            .and_then(|h| layout.by_source(h))
+        {
+            window.paint_quad(quad(
+                view.rect(b),
+                px(0.),
+                gpui::transparent_black(),
+                chrome.hover_w,
+                chrome.select,
+                BorderStyle::Solid,
+            ));
+        }
+        if let Some(b) = selected.and_then(|s| layout.by_source(s)) {
+            selection(b, view, chrome, window, cx);
+        }
+    });
+}
+
+/// Radii clamped to half the box, as CSS does: a 999px pill radius on a 40px box is 20px.
+fn corners(r: [f32; 4], zoom: f32, rect: Bounds<Pixels>) -> Corners<Pixels> {
+    let max = f32::from(rect.size.width.min(rect.size.height)) / 2.0;
+    let c = |v: f32| px((v * zoom).min(max));
+    Corners {
+        top_left: c(r[0]),
+        top_right: c(r[1]),
+        bottom_right: c(r[2]),
+        bottom_left: c(r[3]),
+    }
+}
+
+fn paint_box(
+    p: &Paint,
+    rect: Bounds<Pixels>,
+    zoom: f32,
+    chrome: Chrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let radius = corners(p.radius, zoom, rect);
+    let fade = |c: Hsla| c.opacity(p.opacity);
+    for f in &p.fills {
+        let bg = match f {
+            Fill::Solid(c) => fade(hsla(*c)).into(),
+            Fill::Linear { angle, from, to } => linear_gradient(
+                *angle,
+                linear_color_stop(fade(hsla(*from)), 0.),
+                linear_color_stop(fade(hsla(*to)), 1.),
+            ),
+        };
+        window.paint_quad(quad(
+            rect,
+            radius,
+            bg,
+            px(0.),
+            gpui::transparent_black(),
+            BorderStyle::Solid,
+        ));
+    }
+    if p.image.is_some() {
+        window.paint_quad(quad(
+            rect,
+            radius,
+            fade(chrome.placeholder),
+            px(0.),
+            gpui::transparent_black(),
+            BorderStyle::Solid,
+        ));
+    }
+    if let Some((w, c)) = p.border {
+        window.paint_quad(quad(
+            rect,
+            radius,
+            gpui::transparent_black(),
+            px(w * zoom),
+            fade(hsla(c)),
+            BorderStyle::Solid,
+        ));
+    }
+    if let Some(t) = &p.text {
+        let mut text = String::new();
+        let mut runs = Vec::with_capacity(t.runs.len());
+        for r in &t.runs {
+            text.push_str(&r.text);
+            runs.push(TextRun {
+                len: r.text.len(),
+                font: Font {
+                    weight: FontWeight(r.weight as f32),
+                    style: if r.italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    },
+                    ..font(SANS)
+                },
+                color: fade(hsla(r.color)),
+                background_color: None,
+                underline: r.underline.then(|| UnderlineStyle {
+                    thickness: px(zoom.max(1.)),
+                    ..Default::default()
+                }),
+                strikethrough: r.strike.then(|| StrikethroughStyle {
+                    thickness: px(zoom.max(1.)),
+                    ..Default::default()
+                }),
+            });
+        }
+        let Some(first) = t.runs.first() else { return };
+        let [it, ir, ib, il] = p.inset.map(|v| px(v * zoom));
+        let rect = Bounds {
+            origin: point(rect.origin.x + il, rect.origin.y + it),
+            size: size(
+                (rect.size.width - il - ir).max(px(0.)),
+                (rect.size.height - it - ib).max(px(0.)),
+            ),
+        };
+        let line_h = px(t.line_height * zoom);
+        let align = match t.align {
+            TextAlign::Center => gpui::TextAlign::Center,
+            TextAlign::Right | TextAlign::End => gpui::TextAlign::Right,
+            _ => gpui::TextAlign::Left,
+        };
+        let Ok(lines) = window.text_system().shape_text(
+            SharedString::from(text),
+            px(first.font_size * zoom),
+            &runs,
+            Some(rect.size.width + px(0.5)),
+            None,
+        ) else {
+            return;
+        };
+        let mut y = rect.origin.y;
+        for line in lines {
+            let _ = line.paint(
+                point(rect.origin.x, y),
+                line_h,
+                align,
+                Some(rect),
+                window,
+                cx,
+            );
+            y += line_h * (line.wrap_boundaries().len() + 1) as f32;
+        }
+    }
+}
+
+fn selection(b: &LayoutBox, view: View, chrome: Chrome, window: &mut Window, cx: &mut App) {
+    let r = view.rect(b);
+    window.paint_quad(quad(
+        r,
+        px(0.),
+        gpui::transparent_black(),
+        chrome.select_w,
+        chrome.select,
+        BorderStyle::Solid,
+    ));
+    let h = chrome.handle_size;
+    for (x, y) in [
+        (r.origin.x, r.origin.y),
+        (r.origin.x + r.size.width, r.origin.y),
+        (r.origin.x, r.origin.y + r.size.height),
+        (r.origin.x + r.size.width, r.origin.y + r.size.height),
+    ] {
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(x - h / 2., y - h / 2.),
+                size: size(h, h),
+            },
+            chrome.handle_radius,
+            chrome.handle,
+            chrome.hover_w,
+            chrome.select,
+            BorderStyle::Solid,
+        ));
+    }
+    // Size pill under the selection, as in every design tool.
+    let label: SharedString = format!("{} × {}", b.w.round(), b.h.round()).into();
+    let fs = chrome.label_font;
+    let run = TextRun {
+        len: label.len(),
+        font: Font {
+            weight: FontWeight::MEDIUM,
+            ..font(SANS)
+        },
+        color: chrome.select_fg,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(label, fs, &[run], None);
+    let pad = chrome.label_px;
+    let w = line.width + pad * 2.;
+    let pill = Bounds {
+        origin: point(
+            r.origin.x + r.size.width / 2. - w / 2.,
+            r.origin.y + r.size.height + chrome.label_offset,
+        ),
+        size: size(w, chrome.label_h),
+    };
+    window.paint_quad(quad(
+        pill,
+        chrome.label_radius,
+        chrome.select,
+        px(0.),
+        gpui::transparent_black(),
+        BorderStyle::Solid,
+    ));
+    let _ = line.paint(
+        point(pill.origin.x + pad, pill.origin.y),
+        chrome.label_h,
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}

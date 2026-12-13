@@ -1,4 +1,7 @@
 // The token API is ported whole ahead of the screens that use it.
 #![allow(dead_code)]
 
+pub mod fonts;
+pub mod icons;
 pub mod tokens;
+pub mod ui;

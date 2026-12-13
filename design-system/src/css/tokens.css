@@ -451,6 +451,23 @@
   --alert-border-width: var(--border-width-thin);
   --accordion-trigger-height: 48px;
   --accordion-gap: var(--space-0);
+  --canvas-selection: var(--accent);
+  --canvas-selection-fg: var(--text-on-accent);
+  --canvas-selection-width: var(--border-width-strong);
+  --canvas-hover-width: var(--border-width-thin);
+  --canvas-handle-size: 7px;
+  --canvas-handle-radius: var(--radius-none);
+  --canvas-handle-bg: var(--text-on-accent);
+  --canvas-label-height: 18px;
+  --canvas-label-radius: var(--radius-xs);
+  --canvas-label-padding-x: var(--space-1-5);
+  --canvas-label-offset: var(--space-2);
+  --canvas-label-font-size: var(--text-micro-size);
+  --canvas-image-placeholder: var(--bg-selected);
+  --canvas-margin: var(--space-16);
+  --canvas-zoom-min: 0.1;
+  --canvas-zoom-max: 8;
+  --canvas-zoom-step: 1.25;
 }
 
 :root,
