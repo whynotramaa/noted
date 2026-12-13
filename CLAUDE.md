@@ -8,7 +8,7 @@ These apply to everything the app itself draws (panels, menus, inspector, toolba
 
 Everything visual comes from `design-system/`. Read `design-system/README.md` before building or porting a screen.
 
-- **Typeface:** Matter (variable, 100 to 1000) only. No other font family, no monospace. Use `--font-sans`; use the `.t-num` class or `--features-numeric` for figures.
+- **Typefaces:** Matter (variable, 100 to 1000) for all UI and body text; Season Mix (variable, 300 to 900) for the display styles only (`display-xl`, `display`), through `--text-*-family`. No other family, no monospace. Use `--font-sans` / `--font-display`; use the `.t-num` class or `--features-numeric` for figures.
 - **Tokens only:** no raw hex, px spacing, radius, shadow, duration or easing values in screens. If a value is missing, add it to `design-system/tokens/tokens.json` and run `npm run tokens`.
 - **Icons:** Rune Icons only (`runeicons` package) through `<n-icon name="…">` or `icon()`. Duotone is the default UI style. Normal, fill and pixelated are switchable with `data-icon-style` on the root or a subtree. Glass (`variant="glass"`) is for feature moments: empty states, onboarding, hero tiles, feed kinds. Add new names to `ICON_NAMES` in `src/js/icons.js` instead of using raw ids in screens.
 - **Never a sparkles icon**, in any style. `icons.js` blocks any id containing "sparkle".

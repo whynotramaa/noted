@@ -8,6 +8,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Season Mix";
+  src: url("../fonts/Season-VF.woff2") format("woff2-variations"), url("../fonts/Season-VF.woff2") format("woff2");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --gray-0: #FFFFFF;
   --gray-25: #FAFAFB;
@@ -100,6 +108,7 @@
   --lilac-500: #B56BDF;
   --lilac-700: #7D3FA3;
   --font-sans: "Matter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Season Mix", "Matter", ui-serif, Georgia, serif;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -112,50 +121,62 @@
   --text-display-xl-line: 60px;
   --text-display-xl-tracking: -0.035em;
   --text-display-xl-weight: 600;
+  --text-display-xl-family: var(--font-display);
   --text-display-size: 40px;
   --text-display-line: 44px;
   --text-display-tracking: -0.03em;
   --text-display-weight: 600;
+  --text-display-family: var(--font-display);
   --text-h1-size: 32px;
   --text-h1-line: 38px;
   --text-h1-tracking: -0.025em;
   --text-h1-weight: 600;
+  --text-h1-family: var(--font-sans);
   --text-h2-size: 24px;
   --text-h2-line: 30px;
   --text-h2-tracking: -0.02em;
   --text-h2-weight: 600;
+  --text-h2-family: var(--font-sans);
   --text-h3-size: 20px;
   --text-h3-line: 26px;
   --text-h3-tracking: -0.015em;
   --text-h3-weight: 600;
+  --text-h3-family: var(--font-sans);
   --text-h4-size: 17px;
   --text-h4-line: 24px;
   --text-h4-tracking: -0.01em;
   --text-h4-weight: 600;
+  --text-h4-family: var(--font-sans);
   --text-body-lg-size: 16px;
   --text-body-lg-line: 24px;
   --text-body-lg-tracking: -0.006em;
   --text-body-lg-weight: 400;
+  --text-body-lg-family: var(--font-sans);
   --text-body-size: 14px;
   --text-body-line: 20px;
   --text-body-tracking: -0.003em;
   --text-body-weight: 400;
+  --text-body-family: var(--font-sans);
   --text-body-sm-size: 13px;
   --text-body-sm-line: 18px;
   --text-body-sm-tracking: 0em;
   --text-body-sm-weight: 400;
+  --text-body-sm-family: var(--font-sans);
   --text-label-size: 13px;
   --text-label-line: 16px;
   --text-label-tracking: -0.003em;
   --text-label-weight: 500;
+  --text-label-family: var(--font-sans);
   --text-caption-size: 12px;
   --text-caption-line: 16px;
   --text-caption-tracking: 0.004em;
   --text-caption-weight: 400;
+  --text-caption-family: var(--font-sans);
   --text-micro-size: 11px;
   --text-micro-line: 14px;
   --text-micro-tracking: 0.06em;
   --text-micro-weight: 500;
+  --text-micro-family: var(--font-sans);
   --space-0: 0px;
   --space-1: 4px;
   --space-2: 8px;

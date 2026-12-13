@@ -19,7 +19,7 @@ design-system/
 │  ├─ charts.js              lineChart(), barChart() on the chart tokens
 │  └─ index.js               init() + re-exports
 ├─ src/vendor/inkfolk/       Inkfolk renderer (MIT), built from mdanassaif/inkfolk @ 7582c8a
-├─ src/fonts/Matter-VF.woff2 NOT committed (licensed). Drop your copy here.
+├─ src/fonts/               Matter-VF.woff2 + Season-VF.woff2, NOT committed (licensed). Drop your copies here.
 └─ showcase/                 docs site: specs.js (component specs), docs.js (renderer), patterns.html
 ```
 
@@ -28,7 +28,7 @@ design-system/
 ```sh
 cd design-system
 npm install
-cp /path/to/Matter-VF.woff2 src/fonts/   # the font is git-ignored
+cp /path/to/Matter-VF.woff2 /path/to/Season-VF.woff2 src/fonts/   # git-ignored
 npm run tokens                            # only after editing tokens.json
 npm run dev                               # http://localhost:4600
 ```
@@ -64,7 +64,7 @@ Bare imports (`runeicons`) need a bundler or an import map. The showcase uses an
 | Status | `--success` `--warning` `--danger` `--info` + `-soft` | Always paired with an icon or label |
 | Tags | `--tag-{neutral,coral,pink,lilac,violet,blue,teal,green,orange}-{bg,fg}` | |
 | Charts | `--chart-1…8`, `--chart-grid`, `--chart-surface` | CVD-validated on both surfaces |
-| Type | `--text-{display-xl,display,h1…h4,body-lg,body,body-sm,label,caption,micro}-{size,line,tracking,weight}` | Classes `.t-*` apply them |
+| Type | `--font-{sans,display}`, `--text-{display-xl,display,h1…h4,body-lg,body,body-sm,label,caption,micro}-{size,line,tracking,weight,family}` | Classes `.t-*` apply them. Display styles use Season Mix, everything else Matter |
 | Space | `--space-{0,px,0-5,1…24}` | 4px grid |
 | Radius | `--radius-{xs,sm,md,lg,xl,2xl,3xl,4xl,window,pill}` | Controls 10 to 12, cards 20, windows 20, pills everywhere for buttons |
 | Elevation | `--bg-*` surface step + `--border-{subtle,default,strong,heavy,selected}` | No shadows anywhere. Levels 0 to 4 are documented in `tokens.elevation`; focus is a 2px `--border-focus` outline |
@@ -120,4 +120,4 @@ Uses `color-mix()`, `@starting-style`, `transition-behavior: allow-discrete`, `l
 
 ## Credits
 
-Rune Icons (Apache-2.0). Inkfolk (MIT, see `src/vendor/inkfolk/LICENSE`). Matter by Displaay Type Foundry, licensed separately.
+Rune Icons (Apache-2.0). Inkfolk (MIT, see `src/vendor/inkfolk/LICENSE`). Matter and Season Mix by Displaay Type Foundry, licensed separately.

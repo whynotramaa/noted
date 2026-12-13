@@ -720,7 +720,7 @@ export const principles = [
   ["Every state moves", "Hover, press, select, open, close, success and error all animate with tokens. Nothing snaps unless the user asked for reduced motion."],
   ["Morph, don't swap", "Labels slide, ticks draw, numbers roll, colours cross-fade. The thing you were looking at becomes the next thing."],
   ["Celebrate rarely", "Confetti is for completion: finishing a list, publishing, a first. A routine save never gets it."],
-  ["One typeface", "Matter, variable 100 to 1000, for everything including numbers and code."],
+  ["Two typefaces, one voice", "Matter, variable 100 to 1000, for every interface and body style, numbers and code included. Season Mix for display headlines only."],
   ["Tokens or it doesn't ship", "No raw hex, px, radius, duration or easing in screens. Missing value means a missing token."],
 ];
 

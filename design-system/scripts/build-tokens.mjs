@@ -52,7 +52,7 @@ const springs = Object.fromEntries(Object.entries(motion.spring).map(([name, par
 const staticEntries = [];
 const push = (k, v) => staticEntries.push([k, v]);
 for (const [hue, steps] of Object.entries(primitive)) for (const [step, hex] of Object.entries(steps)) push(`${hue}-${step}`, hex);
-push("font-sans", font.family.sans);
+for (const [k, v] of Object.entries(font.family)) push(`font-${k}`, v);
 for (const [k, v] of Object.entries(font.weight)) push(`weight-${k}`, v);
 for (const [k, v] of Object.entries(font.features)) push(`features-${k}`, v);
 for (const [name, t] of Object.entries(text)) {
@@ -60,6 +60,7 @@ for (const [name, t] of Object.entries(text)) {
   push(`text-${name}-line`, t.line);
   push(`text-${name}-tracking`, t.tracking);
   push(`text-${name}-weight`, t.weight);
+  push(`text-${name}-family`, `var(--font-${t.family ?? "sans"})`);
 }
 for (const [k, v] of Object.entries(space)) push(`space-${k}`, v);
 for (const [k, v] of Object.entries(radius)) push(`radius-${k}`, v);
@@ -102,6 +103,14 @@ lines.push(
   '  font-family: "Matter";',
   '  src: url("../fonts/Matter-VF.woff2") format("woff2-variations"), url("../fonts/Matter-VF.woff2") format("woff2");',
   "  font-weight: 100 1000;",
+  "  font-style: normal;",
+  "  font-display: swap;",
+  "}",
+  "",
+  "@font-face {",
+  '  font-family: "Season Mix";',
+  '  src: url("../fonts/Season-VF.woff2") format("woff2-variations"), url("../fonts/Season-VF.woff2") format("woff2");',
+  "  font-weight: 300 900;",
   "  font-style: normal;",
   "  font-display: swap;",
   "}",
