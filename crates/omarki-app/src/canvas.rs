@@ -102,6 +102,7 @@ pub struct Chrome {
     pub handle: Hsla,
     pub placeholder: Hsla,
     pub page: Hsla,
+    pub page_edge: Hsla,
     pub select_w: Pixels,
     pub hover_w: Pixels,
     pub handle_size: Pixels,
@@ -123,6 +124,7 @@ impl Chrome {
             handle: c("handle-bg"),
             placeholder: c("image-placeholder"),
             page: gpui::white(),
+            page_edge: c("page-edge"),
             select_w: l("selection-width"),
             hover_w: l("hover-width"),
             handle_size: l("handle-size"),
@@ -220,6 +222,17 @@ pub fn paint(
                 paint_box(p, rect, view.zoom, chrome, window, cx);
             }
         });
+        if i == 0 {
+            // The page's edge, so a light page still reads against a light canvas.
+            window.paint_quad(quad(
+                rect,
+                px(0.),
+                gpui::transparent_black(),
+                chrome.hover_w,
+                chrome.page_edge,
+                BorderStyle::Solid,
+            ));
+        }
         if b.paint.as_ref().is_some_and(|p| p.clip) {
             clips.push((b.depth, intersect(rect, mask)));
         }

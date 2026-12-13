@@ -234,6 +234,11 @@ impl Theme {
             .unwrap_or_else(|| panic!("unknown colour token `{name}`"))
     }
 
+    /// Any token by path, e.g. `motion.ease.out`.
+    pub fn token(&self, path: &str) -> Tok {
+        self.lookup(path)
+    }
+
     fn lookup(&self, path: &str) -> Tok {
         if let Some(t) = self.cache.borrow().get(path) {
             return t.clone();

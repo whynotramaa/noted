@@ -464,6 +464,7 @@
   --canvas-label-offset: var(--space-2);
   --canvas-label-font-size: var(--text-micro-size);
   --canvas-image-placeholder: var(--bg-selected);
+  --canvas-page-edge: var(--border-default);
   --canvas-margin: var(--space-16);
   --canvas-zoom-min: 0.1;
   --canvas-zoom-max: 8;

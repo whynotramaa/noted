@@ -22,6 +22,7 @@ use omarki_layout::LayoutResult;
 
 use crate::canvas::{self, Chrome, GpuiText, View};
 use crate::ds::icons::icon;
+use crate::ds::motion::Motion;
 use crate::ds::tokens::{Mode, Theme};
 use crate::ds::ui::{self, TextStyled, Variant};
 
@@ -96,7 +97,8 @@ struct Row {
 }
 
 pub struct Studio {
-    th: Theme,
+    th: Rc<Theme>,
+    motion: Motion,
     chrome: Chrome,
     editor: Editor,
     me: Author,
@@ -177,12 +179,17 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let th = Theme::new(Mode::Dark);
+        let th = Rc::new(Theme::new(Mode::Dark));
+        let weak = cx.entity().downgrade();
+        let motion = Motion::new(&th, move |cx| {
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut s = Studio {
             chrome: Chrome::new(&th),
             th,
+            motion,
             editor: Editor::new(doc),
             me: Author::Human {
                 id: "usr_local".into(),
@@ -388,7 +395,7 @@ impl Studio {
             Mode::Dark => Mode::Light,
             Mode::Light => Mode::Dark,
         };
-        self.th = Theme::new(mode);
+        self.th = Rc::new(Theme::new(mode));
         self.chrome = Chrome::new(&self.th);
         cx.notify();
     }
@@ -398,12 +405,42 @@ impl Studio {
         cx.notify();
     }
 
-    /// Frame and Text tools drop a new node into the selection (or the page's first frame).
+    /// Frame and Text tools drop a new node into the deepest frame under the pointer, at the
+    /// position among its children that the pointer is closest to.
     fn place(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
-        let parent = self
-            .selected
-            .filter(|id| matches!(self.doc().node(*id).map(|n| &n.kind), Some(NodeKind::Frame)))
-            .or_else(|| self.doc().children(Some(self.page)).first().copied());
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let doc = self.doc();
+        let parent = layout
+            .boxes
+            .iter()
+            .filter(|b| at.0 >= b.x && at.0 <= b.x + b.w && at.1 >= b.y && at.1 <= b.y + b.h)
+            .filter(|b| matches!(doc.node(b.source).map(|n| &n.kind), Some(NodeKind::Frame)))
+            .max_by_key(|b| b.depth)
+            .map(|b| b.source)
+            .or_else(|| doc.children(Some(self.page)).first().copied());
+        // Children flow along x in a flex row (the default direction), along y otherwise.
+        let css = |k| {
+            parent
+                .and_then(|p| doc.node(p))
+                .and_then(|n| n.style.get_css(k, &Braces))
+        };
+        let row = css(StyleKey::Display).is_some_and(|d| d.contains("flex"))
+            && css(StyleKey::FlexDirection).is_none_or(|d| d.starts_with("row"));
+        let index = parent.map(|p| {
+            doc.children(Some(p))
+                .iter()
+                .filter_map(|c| layout.by_source(*c))
+                .filter(|b| {
+                    if row {
+                        b.x + b.w / 2.0 < at.0
+                    } else {
+                        b.y + b.h / 2.0 < at.1
+                    }
+                })
+                .count()
+        });
         let mut style = Style::default();
         let node = match self.tool {
             Tool::Frame => {
@@ -428,11 +465,10 @@ impl Studio {
             ),
             _ => return,
         };
-        let _ = at;
         let mut node = node;
         node.style = style;
         let id = node.id;
-        let op = build::insert(self.doc(), parent, None, vec![node]);
+        let op = build::insert(self.doc(), parent, index, vec![node]);
         self.edit("Insert", vec![op], cx);
         self.selected = Some(id);
         self.tool = Tool::Select;
@@ -494,15 +530,20 @@ impl Studio {
 
     // ---- inspector scrubbing ----
 
-    fn scrub_start(&mut self, key: &'static str, step: f32, x: Pixels) {
+    fn scrub_start(&mut self, key: &'static str, step: f32, x: Pixels, fallback: &str) {
+        if step <= 0.0 {
+            return;
+        }
         let Some(id) = self.selected else { return };
         let Some(k) = StyleKey::from_css_name(key) else {
             return;
         };
+        let numeric = |v: &str| v.trim_end_matches("px").parse::<f32>().is_ok();
         let Some(start) = self
             .doc()
             .node(id)
             .and_then(|n| n.style.get_css(k, &Braces))
+            .or_else(|| numeric(fallback).then(|| fallback.to_string()))
         else {
             return;
         };
@@ -610,19 +651,33 @@ impl Studio {
                     .border_color(th.color("border-subtle"))
                     .children(TOOLS.iter().map(|(t, name, _)| {
                         let t = *t;
-                        ui::icon_button(th, ("tool", t as usize), name, self.tool == t)
-                            .on_click(cx.listener(move |s, _, _, cx| s.set_tool(t, cx)))
+                        ui::icon_button(
+                            th,
+                            &self.motion,
+                            format!("tool-{name}"),
+                            name,
+                            self.tool == t,
+                            cx.listener(move |s, _, _, cx| s.set_tool(t, cx)),
+                        )
                     })),
             )
             .child(div().flex_1())
-            .child(
-                ui::icon_button(th, "undo", "undo", false)
-                    .on_click(cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx))),
-            )
-            .child(
-                ui::icon_button(th, "redo", "redo", false)
-                    .on_click(cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx))),
-            )
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "undo",
+                "undo",
+                false,
+                cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx)),
+            ))
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "redo",
+                "redo",
+                false,
+                cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx)),
+            ))
             .child(
                 div()
                     .w(th.border_width("thin"))
@@ -638,17 +693,17 @@ impl Studio {
                     .justify_center()
                     .child(format!("{}%", (self.zoom * 100.0).round())),
             )
-            .child(
-                ui::icon_button(
-                    th,
-                    "theme",
-                    if th.mode == Mode::Dark { "moon" } else { "sun" },
-                    false,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx))),
-            )
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "theme",
+                if th.mode == Mode::Dark { "moon" } else { "sun" },
+                false,
+                cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
+            ))
             .child(ui::button(
                 th,
+                &self.motion,
                 "export",
                 "Export",
                 Some("download"),
@@ -656,6 +711,7 @@ impl Studio {
             ))
             .child(ui::button(
                 th,
+                &self.motion,
                 "share",
                 "Share",
                 Some("share"),
@@ -665,21 +721,29 @@ impl Studio {
 
     fn layers(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let th = &self.th;
-        let tabs = ui::tabs(th, "left-tabs", &["Layers", "Assets"], self.left_tab, {
-            let this = cx.entity().downgrade();
-            move |i, _, cx| {
-                let _ = this.update(cx, |s, cx| {
-                    s.left_tab = i;
-                    cx.notify();
-                });
-            }
-        });
+        let tabs = ui::tabs(
+            th,
+            &self.motion,
+            "left-tabs",
+            &["Layers", "Assets"],
+            self.left_tab,
+            {
+                let this = cx.entity().downgrade();
+                move |i, _, cx| {
+                    let _ = this.update(cx, |s, cx| {
+                        s.left_tab = i;
+                        cx.notify();
+                    });
+                }
+            },
+        );
         let rows = self.rows.clone();
         let count = rows.len();
         let selected = self.selected;
         let hovered = self.hovered;
         let collapsed = self.collapsed.clone();
-        let th2 = Theme::new(th.mode);
+        let th2 = self.th.clone();
+        let motion = self.motion.clone();
         div()
             .flex()
             .flex_col()
@@ -730,7 +794,16 @@ impl Studio {
                                     th.color("text-secondary")
                                 };
                                 let hover_bg = th.color("bg-hover");
-                                div()
+                                let key: SharedString = format!("row-{id}").into();
+                                let hot = hot || motion.is_hot(&key);
+                                let target = if on {
+                                    th.comp_color("nav", "indicator-bg")
+                                } else if hot {
+                                    hover_bg
+                                } else {
+                                    gpui::transparent_black()
+                                };
+                                let el = div()
                                     .id(("row", i))
                                     .mx(th.space("2"))
                                     .h(th.comp_px("nav", "item-height") - th.space("1"))
@@ -746,9 +819,6 @@ impl Studio {
                                     } else {
                                         gpui::transparent_black()
                                     })
-                                    .when(on, |d| d.bg(th.comp_color("nav", "indicator-bg")))
-                                    .when(hot && !on, |d| d.bg(hover_bg))
-                                    .hover(move |d| d.bg(hover_bg))
                                     .cursor_pointer()
                                     .on_click(
                                         cx.listener(move |s, _, _, cx| s.select(Some(id), cx)),
@@ -796,7 +866,8 @@ impl Studio {
                                             .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                                             .truncate()
                                             .child(r.name.clone()),
-                                    )
+                                    );
+                                motion.bg(motion.hoverable(el, key.clone()), key, target)
                             })
                             .collect()
                     }),
@@ -811,11 +882,18 @@ impl Studio {
         key: &'static str,
         step: f32,
         value: String,
+        computed: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let th = &self.th;
         let scrubbing = self.scrub.as_ref().is_some_and(|s| s.key == key);
         let token = value.contains('{');
+        let fallback = match key {
+            "width" | "height" | "row-gap" | "padding" | "border-radius" | "font-size" => {
+                format!("{computed}px")
+            }
+            _ => computed.clone(),
+        };
         div()
             .flex()
             .items_center()
@@ -831,11 +909,11 @@ impl Studio {
                     } else {
                         th.color("text-tertiary")
                     })
-                    .cursor(CursorStyle::ResizeLeftRight)
+                    .when(step > 0.0, |d| d.cursor(CursorStyle::ResizeLeftRight))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                            s.scrub_start(key, step, e.position.x);
+                            s.scrub_start(key, step, e.position.x, &fallback);
                             cx.notify();
                         }),
                     )
@@ -865,11 +943,7 @@ impl Studio {
                         th.comp_color("input", "fg")
                     })
                     .truncate()
-                    .child(if value.is_empty() {
-                        "auto".to_string()
-                    } else {
-                        value
-                    }),
+                    .child(if value.is_empty() { computed } else { value }),
             )
             .into_any_element()
     }
@@ -911,6 +985,28 @@ impl Studio {
                     .as_ref()
                     .and_then(|l| l.by_source(n.id))
                     .cloned();
+                let run = bx
+                    .as_ref()
+                    .and_then(|b| b.paint.as_ref())
+                    .and_then(|p| p.text.as_ref())
+                    .and_then(|t| t.runs.first().cloned());
+                let flex = css(&n, "display").contains("flex");
+                let computed = |k: &str| -> String {
+                    match (k, &bx, &run) {
+                        ("width", Some(b), _) => format!("{}", b.w.round()),
+                        ("height", Some(b), _) => format!("{}", b.h.round()),
+                        ("flex-direction", _, _) if flex => "row".into(),
+                        ("row-gap" | "padding" | "border-radius", _, _) => "0".into(),
+                        ("opacity", _, _) => "1".into(),
+                        ("font-size", _, Some(r)) => format!("{}", r.font_size),
+                        ("font-weight", _, Some(r)) => format!("{}", r.weight),
+                        ("line-height", _, _) => "normal".into(),
+                        ("color", _, Some(r)) => {
+                            format!("#{:02X}{:02X}{:02X}", r.color.r, r.color.g, r.color.b)
+                        }
+                        _ => "–".into(),
+                    }
+                };
                 body.push(
                     div()
                         .flex()
@@ -968,17 +1064,46 @@ impl Studio {
                         th,
                         "Layout",
                         vec![
-                            self.field("Width", "width", 1.0, css(&n, "width"), cx),
-                            self.field("Height", "height", 1.0, css(&n, "height"), cx),
+                            self.field(
+                                "Width",
+                                "width",
+                                1.0,
+                                css(&n, "width"),
+                                computed("width"),
+                                cx,
+                            ),
+                            self.field(
+                                "Height",
+                                "height",
+                                1.0,
+                                css(&n, "height"),
+                                computed("height"),
+                                cx,
+                            ),
                             self.field(
                                 "Direction",
                                 "flex-direction",
                                 0.0,
                                 css(&n, "flex-direction"),
+                                computed("flex-direction"),
                                 cx,
                             ),
-                            self.field("Gap", "row-gap", 1.0, css(&n, "row-gap"), cx),
-                            self.field("Padding", "padding", 1.0, css(&n, "padding"), cx),
+                            self.field(
+                                "Gap",
+                                "row-gap",
+                                1.0,
+                                css(&n, "row-gap"),
+                                computed("row-gap"),
+                                cx,
+                            ),
+                            self.field(
+                                "Padding",
+                                "padding",
+                                1.0,
+                                css(&n, "padding"),
+                                computed("padding"),
+                                cx,
+                            ),
                         ],
                     )
                     .into_any_element(),
@@ -999,9 +1124,17 @@ impl Studio {
                                 "border-radius",
                                 1.0,
                                 css(&n, "border-radius"),
+                                computed("border-radius"),
                                 cx,
                             ),
-                            self.field("Opacity", "opacity", 0.01, css(&n, "opacity"), cx),
+                            self.field(
+                                "Opacity",
+                                "opacity",
+                                0.01,
+                                css(&n, "opacity"),
+                                computed("opacity"),
+                                cx,
+                            ),
                             div()
                                 .flex()
                                 .items_center()
@@ -1069,12 +1202,20 @@ impl Studio {
                             th,
                             "Text",
                             vec![
-                                self.field("Size", "font-size", 1.0, css(&n, "font-size"), cx),
+                                self.field(
+                                    "Size",
+                                    "font-size",
+                                    1.0,
+                                    css(&n, "font-size"),
+                                    computed("font-size"),
+                                    cx,
+                                ),
                                 self.field(
                                     "Weight",
                                     "font-weight",
                                     100.0,
                                     css(&n, "font-weight"),
+                                    computed("font-weight"),
                                     cx,
                                 ),
                                 self.field(
@@ -1082,9 +1223,17 @@ impl Studio {
                                     "line-height",
                                     0.05,
                                     css(&n, "line-height"),
+                                    computed("line-height"),
                                     cx,
                                 ),
-                                self.field("Colour", "color", 0.0, css(&n, "color"), cx),
+                                self.field(
+                                    "Colour",
+                                    "color",
+                                    0.0,
+                                    css(&n, "color"),
+                                    computed("color"),
+                                    cx,
+                                ),
                             ],
                         )
                         .into_any_element(),

@@ -1490,6 +1490,10 @@ export const tokens = {
         "value": "var(--bg-selected)",
         "source": "{color.bg-selected}"
       },
+      "page-edge": {
+        "value": "var(--border-default)",
+        "source": "{color.border-default}"
+      },
       "margin": {
         "value": "var(--space-16)",
         "source": "{space.16}"

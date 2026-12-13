@@ -3,5 +3,6 @@
 
 pub mod fonts;
 pub mod icons;
+pub mod motion;
 pub mod tokens;
 pub mod ui;

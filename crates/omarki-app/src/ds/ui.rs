@@ -4,11 +4,12 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::fonts::{DISPLAY, SANS};
 use super::icons::icon;
+use super::motion::Motion;
 use super::tokens::{Theme, Tok};
 
 /// Applies a text style (`label`, `body`, `caption`, ...) the way the `.t-*` classes do.
@@ -34,11 +35,12 @@ pub enum Variant {
 /// `.n-btn`: pill, label size, medium weight, optional leading icon.
 pub fn button(
     th: &Theme,
-    id: impl Into<ElementId>,
+    m: &Motion,
+    id: &'static str,
     label: impl Into<SharedString>,
     leading: Option<&str>,
     variant: Variant,
-) -> Stateful<Div> {
+) -> AnyElement {
     let (bg, hover, press, fg, border) = match variant {
         Variant::Primary => (
             th.comp_color("button", "primary-bg"),
@@ -71,7 +73,8 @@ pub fn button(
     };
     let size = th.comp_px("button", "icon-size");
     let mix = th.tone_mix();
-    div()
+    let hot = m.is_hot(id);
+    let el = div()
         .id(id)
         .flex()
         .flex_none()
@@ -82,23 +85,30 @@ pub fn button(
         .rounded(th.comp_px("button", "radius"))
         .border(th.comp_px("button", "border-width"))
         .border_color(border)
-        .bg(bg)
         .text_color(fg)
         .t(th, "label")
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
         .when_some(leading, |d, name| d.child(icon(name, size, fg, mix)))
-        .child(label.into())
+        .child(label.into());
+    m.bg(
+        m.hoverable(el, id.into()),
+        id.into(),
+        if hot { hover } else { bg },
+    )
 }
 
 /// Square ghost control holding one icon, as in `.n-toolbar` (`--button-radius-square`).
 pub fn icon_button(
     th: &Theme,
-    id: impl Into<ElementId>,
+    m: &Motion,
+    id: impl Into<SharedString>,
     name: &str,
     selected: bool,
-) -> Stateful<Div> {
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let hot = m.is_hot(&id);
     let fg = if selected {
         th.color("text-primary")
     } else {
@@ -107,8 +117,8 @@ pub fn icon_button(
     let hover = th.comp_color("button", "ghost-bg-hover");
     let press = th.color("bg-active");
     let s = th.comp_px("button", "height-sm");
-    div()
-        .id(id)
+    let el = div()
+        .id(ElementId::Name(id.clone()))
         .flex()
         .flex_none()
         .items_center()
@@ -121,16 +131,24 @@ pub fn icon_button(
         } else {
             gpui::transparent_black()
         })
-        .when(selected, |d| d.bg(th.color("bg-selected")))
         .cursor_pointer()
-        .hover(move |d| d.bg(hover))
         .active(move |d| d.bg(press))
-        .child(icon(name, th.size("icon-sm"), fg, th.tone_mix()))
+        .on_click(on_click)
+        .child(icon(name, th.size("icon-sm"), fg, th.tone_mix()));
+    let target = if selected {
+        th.color("bg-selected")
+    } else if hot {
+        hover
+    } else {
+        gpui::transparent_black()
+    };
+    m.bg(m.hoverable(el, id.clone()), id, target)
 }
 
 /// `.n-tabs`: a track with a raised indicator on the selected tab.
 pub fn tabs(
     th: &Theme,
+    m: &Motion,
     id: &'static str,
     items: &[&'static str],
     selected: usize,
@@ -149,9 +167,10 @@ pub fn tabs(
         .bg(th.comp_color("tabs", "bg"))
         .children(items.iter().enumerate().map(|(i, label)| {
             let on = i == selected;
-            let hover_fg = th.comp_color("tabs", "fg-hover");
+            let key: SharedString = format!("{id}-{i}").into();
+            let hot = m.is_hot(&key);
             let f = on_select.clone();
-            div()
+            let el = div()
                 .id((id, i))
                 .flex_1()
                 .flex()
@@ -162,19 +181,24 @@ pub fn tabs(
                 .border(th.border_width("thin"))
                 .t(th, "label")
                 .cursor_pointer()
-                .map(|d| {
-                    if on {
-                        d.bg(th.comp_color("tabs", "indicator-bg"))
-                            .border_color(th.comp_color("tabs", "indicator-border"))
-                            .text_color(th.comp_color("tabs", "fg-selected"))
-                    } else {
-                        d.border_color(gpui::transparent_black())
-                            .text_color(th.comp_color("tabs", "fg"))
-                            .hover(move |s| s.text_color(hover_fg))
-                    }
+                .border_color(if on {
+                    th.comp_color("tabs", "indicator-border")
+                } else {
+                    gpui::transparent_black()
                 })
                 .on_click(move |_, w, cx| f(i, w, cx))
-                .child(*label)
+                .child(*label);
+            let (bg, fg) = if on {
+                (
+                    th.comp_color("tabs", "indicator-bg"),
+                    th.comp_color("tabs", "fg-selected"),
+                )
+            } else if hot {
+                (gpui::transparent_black(), th.comp_color("tabs", "fg-hover"))
+            } else {
+                (gpui::transparent_black(), th.comp_color("tabs", "fg"))
+            };
+            m.style(m.hoverable(el, key.clone()), key, bg, Some(fg))
         }))
 }
 
