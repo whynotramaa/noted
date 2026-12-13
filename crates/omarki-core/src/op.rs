@@ -98,7 +98,7 @@ pub enum Op {
     },
 }
 
-fn get<'a>(doc: &'a Doc, id: NodeId) -> Result<&'a Node, OpError> {
+fn get(doc: &Doc, id: NodeId) -> Result<&Node, OpError> {
     doc.node(id).ok_or(OpError::NoNode(id))
 }
 
@@ -216,10 +216,10 @@ impl Op {
                 if !frac::is_valid(order) {
                     return Err(OpError::BadOrder(order.clone()));
                 }
-                if let Some(p) = parent {
-                    if *p == *id || doc.is_ancestor(*id, *p) {
-                        return Err(OpError::Cycle(*id, *p));
-                    }
+                if let Some(p) = parent
+                    && (*p == *id || doc.is_ancestor(*id, *p))
+                {
+                    return Err(OpError::Cycle(*id, *p));
                 }
                 check_parent(doc, *parent, &n.kind, &[])?;
                 let inverse = Op::Move {

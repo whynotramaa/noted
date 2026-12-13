@@ -360,37 +360,35 @@ impl RuleSet {
         }
         if self.get("no-absolute-in-flex").is_some()
             && n.style.position == Some(omarki_core::css::Position::Absolute)
+            && let Some(p) = n.parent.and_then(|p| doc.node(p))
+            && matches!(
+                p.style.display,
+                Some(omarki_core::css::Display::Flex | omarki_core::css::Display::Grid)
+            )
         {
-            if let Some(p) = n.parent.and_then(|p| doc.node(p)) {
-                if matches!(
-                    p.style.display,
-                    Some(omarki_core::css::Display::Flex | omarki_core::css::Display::Grid)
-                ) {
-                    self.v(
-                        "no-absolute-in-flex",
-                        n,
-                        format!(
-                            "absolute child inside a {} container; reorder instead or add a waiver",
-                            p.style.display.map(|d| d.as_css()).unwrap_or("")
-                        ),
-                        out,
-                    );
-                }
-            }
+            self.v(
+                "no-absolute-in-flex",
+                n,
+                format!(
+                    "absolute child inside a {} container; reorder instead or add a waiver",
+                    p.style.display.map(|d| d.as_css()).unwrap_or("")
+                ),
+                out,
+            );
         }
         if let Some(r) = self.get("min-tap-target") {
             let min = r.value.as_f64().unwrap_or(44.0) as f32;
             if matches!(n.role, Some(Role::Button | Role::Link | Role::Input)) {
                 for (k, v) in [("width", &n.style.width), ("height", &n.style.height)] {
-                    if let Some(Value::Literal(Dim::Px(px))) = v {
-                        if *px < min {
-                            self.v(
-                                "min-tap-target",
-                                n,
-                                format!("{k} {px}px is under the {min}px tap target"),
-                                out,
-                            );
-                        }
+                    if let Some(Value::Literal(Dim::Px(px))) = v
+                        && *px < min
+                    {
+                        self.v(
+                            "min-tap-target",
+                            n,
+                            format!("{k} {px}px is under the {min}px tap target"),
+                            out,
+                        );
                     }
                 }
             }
@@ -497,11 +495,11 @@ impl RuleSet {
                 let mut changed = false;
                 if v.rule == "no-raw-hex" {
                     let swap = |c: &mut Value<Color>, changed: &mut bool| {
-                        if let Value::Literal(lit) = c {
-                            if let Some((p, _)) = colors.iter().find(|(_, tc)| tc == lit) {
-                                *c = Value::Token(p.clone());
-                                *changed = true;
-                            }
+                        if let Value::Literal(lit) = c
+                            && let Some((p, _)) = colors.iter().find(|(_, tc)| tc == lit)
+                        {
+                            *c = Value::Token(p.clone());
+                            *changed = true;
                         }
                     };
                     if let Some(c) = out.color.as_mut() {
@@ -518,32 +516,32 @@ impl RuleSet {
                         }
                     }
                 }
-                if v.rule == "spacing-grid" {
-                    if let Some(g) = grid {
-                        let snap = |d: &mut Value<Dim>, changed: &mut bool| {
-                            if let Value::Literal(Dim::Px(px)) = d {
-                                let r = (*px / g).round() * g;
-                                if r != *px {
-                                    *px = r;
-                                    *changed = true;
-                                }
+                if v.rule == "spacing-grid"
+                    && let Some(g) = grid
+                {
+                    let snap = |d: &mut Value<Dim>, changed: &mut bool| {
+                        if let Value::Literal(Dim::Px(px)) = d {
+                            let r = (*px / g).round() * g;
+                            if r != *px {
+                                *px = r;
+                                *changed = true;
                             }
-                        };
-                        let sides = |s: &mut Option<Sides<Value<Dim>>>, changed: &mut bool| {
-                            if let Some(s) = s {
-                                for d in [&mut s.top, &mut s.right, &mut s.bottom, &mut s.left] {
-                                    snap(d, changed);
-                                }
+                        }
+                    };
+                    let sides = |s: &mut Option<Sides<Value<Dim>>>, changed: &mut bool| {
+                        if let Some(s) = s {
+                            for d in [&mut s.top, &mut s.right, &mut s.bottom, &mut s.left] {
+                                snap(d, changed);
                             }
-                        };
-                        sides(&mut out.padding, &mut changed);
-                        sides(&mut out.margin, &mut changed);
-                        if let Some(d) = out.row_gap.as_mut() {
-                            snap(d, &mut changed);
                         }
-                        if let Some(d) = out.column_gap.as_mut() {
-                            snap(d, &mut changed);
-                        }
+                    };
+                    sides(&mut out.padding, &mut changed);
+                    sides(&mut out.margin, &mut changed);
+                    if let Some(d) = out.row_gap.as_mut() {
+                        snap(d, &mut changed);
+                    }
+                    if let Some(d) = out.column_gap.as_mut() {
+                        snap(d, &mut changed);
                     }
                 }
                 if !changed {

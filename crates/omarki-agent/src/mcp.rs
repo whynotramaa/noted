@@ -91,7 +91,7 @@ pub fn serve_stdio(sess: &mut Session) -> std::io::Result<()> {
                     .iter()
                     .filter_map(|m| handle_message(sess, m))
                     .collect();
-                (!replies.is_empty()).then(|| J::Array(replies))
+                (!replies.is_empty()).then_some(J::Array(replies))
             }
             Ok(msg) => handle_message(sess, &msg),
             Err(e) => Some(err(&J::Null, -32700, &format!("parse error: {e}"))),

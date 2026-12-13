@@ -57,10 +57,10 @@ pub fn snippet_from(doc: &Doc, root: NodeId) -> Option<LibraryPayload> {
     let r = Resolver::new(doc).resolve(root)?;
     let mut nodes = Vec::new();
     flatten(&r, None, String::new(), &mut nodes);
-    if let Some(first) = nodes.first_mut() {
-        if matches!(first.kind, NodeKind::Page) {
-            first.kind = NodeKind::Frame;
-        }
+    if let Some(first) = nodes.first_mut()
+        && matches!(first.kind, NodeKind::Page)
+    {
+        first.kind = NodeKind::Frame;
     }
     Some(LibraryPayload::Snippet { nodes })
 }

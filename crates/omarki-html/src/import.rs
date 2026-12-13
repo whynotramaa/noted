@@ -24,10 +24,10 @@ pub struct ImportResult {
 impl ImportResult {
     /// The op that inserts this subtree under `parent` at `index`.
     pub fn into_op(mut self, doc: &Doc, parent: Option<NodeId>, index: Option<usize>) -> Op {
-        if let Some(root) = self.nodes.first_mut() {
-            if parent.is_none() {
-                root.kind = NodeKind::Page;
-            }
+        if let Some(root) = self.nodes.first_mut()
+            && parent.is_none()
+        {
+            root.kind = NodeKind::Page;
         }
         omarki_core::build::insert(doc, parent, index, self.nodes)
     }
@@ -112,9 +112,12 @@ fn parse_selector(raw: &str) -> Option<Sel> {
     Some(sel)
 }
 
+type Decls = Vec<(String, String)>;
+type CssRule = (Sel, Option<f32>, Decls, usize);
+
 struct Importer<'a> {
     names: CssVars,
-    rules: Vec<(Sel, Option<f32>, Vec<(String, String)>, usize)>,
+    rules: Vec<CssRule>,
     warnings: BTreeSet<String>,
     breakpoint_names: BTreeMap<u32, String>,
     used_ids: BTreeSet<NodeId>,
@@ -177,7 +180,7 @@ impl Importer<'_> {
         let tag = el.value().name();
         let classes: Vec<&str> = el.value().classes().collect();
         let id = el.value().id();
-        let mut hits: Vec<(u32, usize, Option<String>, Vec<(String, String)>)> = Vec::new();
+        let mut hits: Vec<(u32, usize, Option<String>, Decls)> = Vec::new();
         let mut bp_hits = Vec::new();
         for (sel, media, decls, idx) in &self.rules {
             if Self::matches(sel, tag, &classes, id) {
@@ -431,11 +434,11 @@ fn collapse(s: &str) -> String {
 }
 
 fn push_text(runs: &mut Vec<TextRun>, text: &str, style: Style) {
-    if let Some(last) = runs.last_mut() {
-        if last.style == style {
-            last.text.push_str(text);
-            return;
-        }
+    if let Some(last) = runs.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(text);
+        return;
     }
     runs.push(TextRun {
         text: text.to_string(),

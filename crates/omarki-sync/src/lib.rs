@@ -190,10 +190,10 @@ impl ClientDoc {
             return;
         }
         self.rewind();
-        if c.client == self.id {
-            if let Some(pos) = self.pending.iter().position(|p| p.batch == c.batch) {
-                self.pending.remove(pos);
-            }
+        if c.client == self.id
+            && let Some(pos) = self.pending.iter().position(|p| p.batch == c.batch)
+        {
+            self.pending.remove(pos);
         }
         for op in &c.ops {
             let _ = op.apply(&mut self.doc);

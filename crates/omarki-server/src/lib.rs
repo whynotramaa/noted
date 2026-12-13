@@ -20,9 +20,11 @@ struct Room {
     since_snapshot: u64,
 }
 
+type RoomHandle = (Arc<Mutex<Room>>, broadcast::Sender<ServerMsg>);
+
 struct Shared {
     root: PathBuf,
-    rooms: Mutex<HashMap<String, (Arc<Mutex<Room>>, broadcast::Sender<ServerMsg>)>>,
+    rooms: Mutex<HashMap<String, RoomHandle>>,
 }
 
 const SNAPSHOT_EVERY: u64 = 200;
@@ -46,7 +48,7 @@ impl Server {
             .with_state(self.clone())
     }
 
-    fn room(&self, name: &str) -> anyhow::Result<(Arc<Mutex<Room>>, broadcast::Sender<ServerMsg>)> {
+    fn room(&self, name: &str) -> anyhow::Result<RoomHandle> {
         if name.is_empty()
             || !name
                 .chars()

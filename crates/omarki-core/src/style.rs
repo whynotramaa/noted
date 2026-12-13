@@ -165,10 +165,10 @@ impl Style {
         if let Some(c) = &self.color {
             push(StyleKey::Color, c);
         }
-        if let Some(b) = &self.border {
-            if b.style != BorderStyle::None {
-                push(StyleKey::Border, &b.color);
-            }
+        if let Some(b) = &self.border
+            && b.style != BorderStyle::None
+        {
+            push(StyleKey::Border, &b.color);
         }
         if let Some(Fills(fills)) = &self.background {
             for p in fills {
@@ -197,10 +197,10 @@ impl Style {
     pub fn literal_spacing(&self) -> Vec<(StyleKey, f32)> {
         let mut out = Vec::new();
         let mut one = |k: StyleKey, v: &Value<Dim>| {
-            if let Value::Literal(d) = v {
-                if let Some(px) = d.px() {
-                    out.push((k, px));
-                }
+            if let Value::Literal(d) = v
+                && let Some(px) = d.px()
+            {
+                out.push((k, px));
             }
         };
         if let Some(p) = &self.padding {
@@ -222,16 +222,21 @@ impl Style {
 /// A partial style change: `set` overwrites keys, `unset` removes them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StylePatch {
-    #[serde(default, skip_serializing_if = "Style::is_empty")]
-    pub set: Style,
+    #[serde(default, skip_serializing_if = "is_empty_boxed")]
+    pub set: Box<Style>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unset: Vec<StyleKey>,
+}
+
+#[allow(clippy::borrowed_box)]
+fn is_empty_boxed(s: &Box<Style>) -> bool {
+    s.is_empty()
 }
 
 impl StylePatch {
     pub fn set(style: Style) -> Self {
         StylePatch {
-            set: style,
+            set: Box::new(style),
             unset: vec![],
         }
     }
@@ -304,10 +309,10 @@ mod tests {
         };
         let original = s.clone();
         let patch = StylePatch {
-            set: Style {
+            set: Box::new(Style {
                 height: Some(Value::Literal(Dim::Auto)),
                 ..Default::default()
-            },
+            }),
             unset: vec![StyleKey::Width],
         };
         let inv = patch.apply(&mut s);

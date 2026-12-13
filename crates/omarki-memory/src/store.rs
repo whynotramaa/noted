@@ -334,11 +334,11 @@ impl MemoryStore {
         f.confirmed_ms = now;
         let olds = f.contradicts.clone();
         for old in &olds {
-            if let Ok(o) = self.get_mut(*old) {
-                if o.status == Status::Approved {
-                    o.status = Status::Superseded { by: id };
-                    o.updated_ms = now;
-                }
+            if let Ok(o) = self.get_mut(*old)
+                && o.status == Status::Approved
+            {
+                o.status = Status::Superseded { by: id };
+                o.updated_ms = now;
             }
         }
         Ok(olds)

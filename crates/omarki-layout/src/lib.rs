@@ -42,13 +42,12 @@ impl LayoutResult {
             while stack.last().is_some_and(|p| p.depth >= b.depth) {
                 stack.pop();
             }
-            if let Some(p) = stack.last() {
-                if b.x + b.w > p.x + p.w + tolerance
+            if let Some(p) = stack.last()
+                && (b.x + b.w > p.x + p.w + tolerance
                     || b.y + b.h > p.y + p.h + tolerance
-                    || b.x < p.x - tolerance
-                {
-                    out.push((*p, b));
-                }
+                    || b.x < p.x - tolerance)
+            {
+                out.push((*p, b));
             }
             stack.push(b);
         }
@@ -215,16 +214,16 @@ fn to_taffy(s: &Style, kind: &NodeKind, cx: &Ctx) -> taffy::Style<String> {
             left: dim(cx.px(&m.left)),
         };
     }
-    if let Some(b) = &s.border {
-        if b.style != css::BorderStyle::None {
-            let w = lp(cx.px(&b.width));
-            t.border = Rect {
-                top: w,
-                right: w,
-                bottom: w,
-                left: w,
-            };
-        }
+    if let Some(b) = &s.border
+        && b.style != css::BorderStyle::None
+    {
+        let w = lp(cx.px(&b.width));
+        t.border = Rect {
+            top: w,
+            right: w,
+            bottom: w,
+            left: w,
+        };
     }
     t.gap = Size {
         width: lp(side(&s.column_gap)),

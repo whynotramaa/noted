@@ -273,7 +273,7 @@ fn doc_json_round_trip_keeps_index() {
 }
 
 #[derive(Debug, Clone)]
-enum Action {
+pub enum Action {
     Insert(usize, bool),
     Delete(usize),
     Move(usize, usize, usize),
@@ -310,7 +310,7 @@ pub fn random_op(doc: &Doc, a: &Action) -> Option<Op> {
         Action::Style(i, v) => {
             let patch = if v % 3 == 0 {
                 StylePatch {
-                    set: Style::default(),
+                    set: Box::default(),
                     unset: vec![StyleKey::Width],
                 }
             } else {
@@ -354,4 +354,10 @@ proptest! {
         }
         prop_assert_eq!(doc, start);
     }
+}
+
+#[test]
+fn ops_stay_small() {
+    let size = std::mem::size_of::<Op>();
+    assert!(size <= 192, "Op grew to {size} bytes; box the large variant");
 }

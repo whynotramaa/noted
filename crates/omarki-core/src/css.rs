@@ -223,10 +223,11 @@ impl<T: CssValue> serde::Serialize for Value<T> {
             if let Ok(n) = text.parse::<i64>() {
                 return s.serialize_i64(n);
             }
-            if let Ok(n) = text.parse::<f64>() {
-                if n.is_finite() && !text.ends_with('.') {
-                    return s.serialize_f64(n);
-                }
+            if let Ok(n) = text.parse::<f64>()
+                && n.is_finite()
+                && !text.ends_with('.')
+            {
+                return s.serialize_f64(n);
             }
         }
         s.serialize_str(&text)
