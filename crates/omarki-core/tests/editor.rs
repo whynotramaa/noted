@@ -359,5 +359,8 @@ proptest! {
 #[test]
 fn ops_stay_small() {
     let size = std::mem::size_of::<Op>();
-    assert!(size <= 192, "Op grew to {size} bytes; box the large variant");
+    assert!(
+        size <= 192,
+        "Op grew to {size} bytes; box the large variant"
+    );
 }

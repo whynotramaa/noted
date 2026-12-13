@@ -33,6 +33,11 @@ pub struct Session {
     pub project: Option<String>,
     pub file_name: Option<String>,
     pub open_txn: Option<TxnId>,
+    /// Short `@n` handles for ids on the wire. On by default; turn off for clients that need raw ids.
+    pub short_ids: bool,
+    /// Also send `structuredContent`. Off by default because hosts that read both pay for the payload twice.
+    pub structured_output: bool,
+    pub handles: crate::wire::Handles,
 }
 
 impl Session {
@@ -46,6 +51,9 @@ impl Session {
             author,
             access: Access::File,
             grants: Grants::default(),
+            short_ids: true,
+            structured_output: false,
+            handles: Default::default(),
             client: None,
             project: None,
             file_name: None,

@@ -36,6 +36,8 @@ fn client() -> (Client, NodeId) {
     let op = build::insert(&doc, None, None, vec![p]);
     doc.apply(&op).unwrap();
     let mut sess = Session::new(doc, Author::agent("designer-1", Some("designer")));
+    sess.short_ids = false;
+    sess.structured_output = true;
     let mut rules = RuleSet::default();
     rules
         .layer("org", "Copy is sentence case.\n```omarki-rules\nno-raw-hex = true\nspacing-grid = 8\nicon-set = \"rune\"\navatar = \"inkfolk\"\n```")
@@ -305,15 +307,62 @@ fn components_and_layout_over_mcp() {
     let l = c
         .call("get_layout", json!({"root": row, "width": 800}))
         .unwrap();
-    let boxes = l["boxes"].as_array().unwrap();
-    let xs: Vec<f64> = boxes
+    let rows = l["rows"].as_array().unwrap();
+    let xs: Vec<f64> = rows
         .iter()
-        .filter(|b| b["name"] == "Button")
-        .map(|b| b["x"].as_f64().unwrap())
+        .filter(|b| b[1] == "Button")
+        .map(|b| b[2].as_f64().unwrap())
         .collect();
     assert_eq!(xs, vec![0.0, 128.0, 256.0]);
     let audit = c
         .call("a11y_audit", json!({"root": page.to_string()}))
         .unwrap();
     assert_eq!(audit["has_h1"], false);
+}
+
+#[test]
+fn agents_see_short_handles_and_can_pass_them_back() {
+    let mut doc = Doc::new("site");
+    let p = Node::new(NodeKind::Page, "Home");
+    let op = build::insert(&doc, None, None, vec![p]);
+    doc.apply(&op).unwrap();
+    let mut c = Client {
+        sess: Session::new(doc, Author::agent("a", None)),
+        next: 0,
+    };
+    let text = |r: &J| {
+        serde_json::from_str::<J>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let r = c.rpc("tools/call", json!({"name": "get_tree", "arguments": {}}));
+    assert!(
+        r["result"].get("structuredContent").is_none(),
+        "payload goes out once"
+    );
+    let page = text(&r)["nodes"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(page, "@1");
+    let r = c.rpc("tools/call", json!({"name": "write_html", "arguments": {"parent": page, "html": "<div class=\"card\"><p>@1</p></div>"}}));
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    let r = c.rpc(
+        "tools/call",
+        json!({"name": "find", "arguments": {"query": "card"}}),
+    );
+    let card = text(&r)["rows"][0][0].as_str().unwrap().to_string();
+    assert!(card.starts_with('@'));
+    let r = c.rpc(
+        "tools/call",
+        json!({"name": "get_node", "arguments": {"id": card}}),
+    );
+    assert_eq!(
+        text(&r)["parent"].as_str().unwrap().len() < 26,
+        true,
+        "parent ids are shortened too"
+    );
+    let t = c
+        .sess
+        .editor
+        .doc
+        .nodes()
+        .find_map(|n| n.kind.text())
+        .unwrap();
+    assert_eq!(t, "@1", "text content is never rewritten into an id");
 }

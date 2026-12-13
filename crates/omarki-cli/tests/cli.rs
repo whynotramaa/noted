@@ -74,10 +74,9 @@ fn workspace_lint_mcp_and_export_end_to_end() {
     assert_eq!(lines.len(), 4, "notification gets no reply");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "omarki");
     assert_eq!(lines[2]["result"]["isError"], false, "{}", lines[2]);
-    assert_eq!(
-        lines[3]["result"]["structuredContent"]["matches"][0]["name"],
-        "card"
-    );
+    let found: serde_json::Value =
+        serde_json::from_str(lines[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["rows"][0][1], "card");
 
     let (ok, out, _) = omarki(&dir, &["lint", "site.omarki"]);
     assert!(ok, "the agent's fix persisted to the file: {out}");

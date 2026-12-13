@@ -28,13 +28,19 @@ fn schema(props: &[(&str, &str, &str, bool)]) -> J {
             "object[]" => json!({"type": "array", "items": {"type": "object"}}),
             t => json!({"type": t}),
         };
-        s["description"] = json!(desc);
+        if !desc.is_empty() {
+            s["description"] = json!(desc);
+        }
         p.insert(name.to_string(), s);
         if *required {
             req.push(json!(name));
         }
     }
-    json!({"type": "object", "properties": p, "required": req, "additionalProperties": false})
+    let mut o = json!({"type": "object", "properties": p});
+    if !req.is_empty() {
+        o["required"] = J::Array(req);
+    }
+    o
 }
 
 macro_rules! tools {
@@ -46,15 +52,15 @@ macro_rules! tools {
 }
 
 tools! {
-    "get_tree", false, "Compact tree from a node (default: every page). Use depth and fields to keep it small.", [
+    "get_tree", false, "Compact tree from a node (default: every page). Nodes without a type are frames. Use depth and fields to keep it small.", [
         ("root", "string", "Node id; omit for all pages", false),
         ("depth", "integer", "Levels below root, default 3", false),
         ("fields", "string[]", "Extra fields: style, modes, props, order", false),
     ];
     "get_node", false, "One node with style (CSS property names, tokens as {path}), modes, props and children ids.", [
-        ("id", "string", "Node id", true),
+        ("id", "string", "", true),
     ];
-    "find", false, "Find nodes by name substring, kind or role.", [
+    "find", false, "Find nodes by name substring, kind or role. Returns rows of [id, name, type, parent].", [
         ("query", "string", "Case-insensitive substring of the name or text", false),
         ("kind", "string", "frame, text, image, vector, instance, page...", false),
         ("role", "string", "button, heading1, icon, avatar...", false),
@@ -62,13 +68,13 @@ tools! {
     ];
     "get_tokens", false, "All token collections with modes and values.", [];
     "get_components", false, "Component sets: axes, props, variants and usage counts.", [];
-    "get_layout", false, "Computed boxes (x, y, w, h) for a subtree at a viewport width. Text sizes are estimates.", [
+    "get_layout", false, "Computed boxes for a subtree at a viewport width, as rows of [id, name, x, y, w, h] in whole px. Text sizes are estimates.", [
         ("root", "string", "Page or frame id", true),
         ("width", "number", "Viewport width in px, default 1280", false),
         ("modes", "string[]", "Extra modes such as theme:dark or state:hover", false),
     ];
     "explain_node", false, "Which rules, history entries and memories shaped a node.", [
-        ("id", "string", "Node id", true),
+        ("id", "string", "", true),
     ];
     "write_html", true, "Parse HTML (with optional <style>) into nodes under a parent. Unmappable CSS is reported, not dropped silently.", [
         ("parent", "string", "Parent node id", true),
@@ -81,31 +87,31 @@ tools! {
         ("index", "integer", "Position among siblings; default end", false),
     ];
     "set_style", true, "Set CSS properties on many nodes at once. Values are CSS strings; tokens as {color.primary}.", [
-        ("ids", "string[]", "Node ids", true),
+        ("ids", "string[]", "", true),
         ("css", "object", "Map of CSS property to value", false),
         ("unset", "string[]", "CSS properties to remove", false),
         ("mode", "string", "Mode override such as state:hover, breakpoint:mobile, color:dark", false),
     ];
     "set_text", true, "Replace a text node's content.", [
-        ("id", "string", "Text node id", true),
+        ("id", "string", "", true),
         ("text", "string", "Plain text", true),
     ];
     "set_props", true, "Set name, role and props on a node. Icon role: props.icon = {set, name}. Avatar role: props.avatar = {provider, style, seed}.", [
-        ("id", "string", "Node id", true),
+        ("id", "string", "", true),
         ("name", "string", "New name", false),
         ("role", "string", "Semantic role, or empty to clear", false),
         ("props", "object", "Props to set; null removes a key", false),
     ];
     "move", true, "Move a node to a new parent and position.", [
-        ("id", "string", "Node id", true),
+        ("id", "string", "", true),
         ("parent", "string", "New parent id", true),
         ("index", "integer", "Position; default end", false),
     ];
     "delete", true, "Delete nodes and their subtrees.", [
-        ("ids", "string[]", "Node ids", true),
+        ("ids", "string[]", "", true),
     ];
     "duplicate", true, "Copy a subtree next to the original.", [
-        ("id", "string", "Node id", true),
+        ("id", "string", "", true),
     ];
     "create_component", true, "Turn frames into a component set. One root per variant; axes describe the variant matrix.", [
         ("name", "string", "Component name", true),
@@ -114,12 +120,12 @@ tools! {
         ("description", "string", "What it is for", false),
     ];
     "add_variant", true, "Add a variant to an existing component set.", [
-        ("component", "string", "Component id", true),
+        ("component", "string", "", true),
         ("root", "string", "Root node of the variant", true),
         ("values", "object", "{axis: value}", true),
     ];
     "instantiate", true, "Insert an instance of a component.", [
-        ("component", "string", "Component id", true),
+        ("component", "string", "", true),
         ("parent", "string", "Parent node id", true),
         ("variant", "object", "{axis: value}", false),
         ("props", "object", "Prop values", false),
@@ -144,13 +150,13 @@ tools! {
     ];
     "save_to_library", false, "Save a node (as snippet) or a component to the workspace library. Needs the library grant.", [
         ("node", "string", "Node id for a snippet", false),
-        ("component", "string", "Component id", false),
+        ("component", "string", "", false),
         ("name", "string", "Library name", true),
         ("tags", "string[]", "Tags", false),
         ("description", "string", "Description", false),
     ];
     "insert_from_library", true, "Insert a library item under a parent. Components keep their identity across files.", [
-        ("item", "string", "Library item id", true),
+        ("item", "string", "", true),
         ("parent", "string", "Parent node id", true),
         ("index", "integer", "Position", false),
     ];
@@ -245,7 +251,10 @@ fn role(name: &str) -> Result<Option<Role>, String> {
 }
 
 fn node_json(doc: &Doc, n: &Node, depth: usize, fields: &BTreeSet<String>) -> J {
-    let mut o = json!({"id": n.id, "name": n.name, "type": n.kind.name()});
+    let mut o = json!({"id": n.id, "name": n.name});
+    if !matches!(n.kind, NodeKind::Frame) {
+        o["type"] = json!(n.kind.name());
+    }
     if let Some(r) = n.role {
         o["role"] = json!(r);
     }
@@ -407,13 +416,18 @@ pub fn call(sess: &mut Session, name: &str, a: &J) -> R {
             let limit = a.get("limit").and_then(J::as_u64).unwrap_or(50) as usize;
             let hits: Vec<J> = doc
                 .nodes()
-                .filter(|n| q.as_ref().is_none_or(|q| n.name.to_lowercase().contains(q) || n.kind.text().is_some_and(|t| t.to_lowercase().contains(q))))
+                .filter(|n| {
+                    q.as_ref().is_none_or(|q| {
+                        n.name.to_lowercase().contains(q)
+                            || n.kind.text().is_some_and(|t| t.to_lowercase().contains(q))
+                    })
+                })
                 .filter(|n| kind.is_none_or(|k| n.kind.name() == k))
                 .filter(|n| role_f.is_none_or(|r| n.role == Some(r)))
                 .take(limit)
-                .map(|n| json!({"id": n.id, "name": n.name, "type": n.kind.name(), "parent": n.parent}))
+                .map(|n| json!([n.id, n.name, n.kind.name(), n.parent]))
                 .collect();
-            Ok(json!({"matches": hits}))
+            Ok(json!({"cols": ["id", "name", "type", "parent"], "rows": hits}))
         }
         "get_tokens" => {
             Ok(json!({"collections": doc.tokens.collections, "breakpoints": doc.breakpoints}))
@@ -435,7 +449,7 @@ pub fn call(sess: &mut Session, name: &str, a: &J) -> R {
             )
             .ok_or("cannot lay out that node")?;
             Ok(
-                json!({"modes": r.modes, "boxes": r.boxes.iter().map(|b| json!({"id": b.source, "name": b.name, "x": b.x, "y": b.y, "w": b.w, "h": b.h})).collect::<Vec<_>>(), "note": "text is measured with an average-advance estimate"}),
+                json!({"modes": r.modes, "cols": ["id", "name", "x", "y", "w", "h"], "rows": r.boxes.iter().map(|b| json!([b.source, b.name, b.x.round(), b.y.round(), b.w.round(), b.h.round()])).collect::<Vec<_>>(), "note": "text is measured with an average-advance estimate"}),
             )
         }
         "explain_node" => {
