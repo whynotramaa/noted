@@ -223,18 +223,25 @@ function syncSelectAll(table) {
   }
 }
 
-export function initInteractions(root = document) {
-  const doc = root.ownerDocument ?? root;
-
+const observed = new WeakSet();
+export function hydrate(root = document) {
   for (const group of root.querySelectorAll(".n-tabs")) {
     syncTabs(group);
+    if (observed.has(group)) continue;
+    observed.add(group);
     new ResizeObserver(() => syncTabs(group)).observe(group);
   }
   for (const nav of root.querySelectorAll("[data-n-nav]")) syncNav(nav);
+  for (const box of root.querySelectorAll("input[data-indeterminate]")) box.indeterminate = true;
   document.fonts?.ready.then(() => {
     root.querySelectorAll(".n-tabs").forEach(syncTabs);
     root.querySelectorAll("[data-n-nav]").forEach(syncNav);
   });
+}
+
+export function initInteractions(root = document) {
+  const doc = root.ownerDocument ?? root;
+  hydrate(root);
 
   on(root, "click", ".n-tabs__tab", (_, tab) => selectTab(tab));
   on(root, "keydown", ".n-tabs__tab", (e, tab) => {

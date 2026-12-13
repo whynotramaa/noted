@@ -29,8 +29,12 @@ body {
     color var(--duration-moderate) var(--ease-standard);
 }
 
-h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd {
+h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd, ol, ul {
   margin: 0;
+}
+
+ol, ul {
+  padding: 0;
 }
 
 img, svg, video, canvas {
@@ -61,24 +65,43 @@ a:hover {
   color: var(--accent-strong);
 }
 
+hr {
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: var(--border-width-thin) solid var(--border-subtle);
+}
+
+code, kbd, samp {
+  font-family: var(--font-sans);
+  font-feature-settings: var(--features-numeric);
+}
+
 ::selection {
   background: var(--accent-soft);
   color: var(--text-primary);
 }
 
-:focus-visible {
+:focus {
   outline: none;
-  box-shadow: var(--ring-focus);
+}
+
+:focus-visible {
+  outline: var(--border-width-focus) solid var(--border-focus);
+  outline-offset: 2px;
+  animation: n-focus-in var(--spring-snappy-duration) var(--spring-snappy);
+}
+
+@keyframes n-focus-in {
+  from {
+    outline-offset: 6px;
+    outline-color: transparent;
+  }
 }
 
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
-}
-
-.t-display-xl, .t-display, .t-h1, .t-h2, .t-h3, .t-h4,
-.t-body-lg, .t-body, .t-body-sm, .t-label, .t-caption, .t-micro {
-  margin: 0;
 }
 
 .t-display-xl { font-size: var(--text-display-xl-size); line-height: var(--text-display-xl-line); letter-spacing: var(--text-display-xl-tracking); font-weight: var(--text-display-xl-weight); }

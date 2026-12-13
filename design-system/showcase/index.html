@@ -6,542 +6,52 @@
   <title>Noted Design System</title>
   <link rel="preload" href="/src/fonts/Matter-VF.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/src/css/index.css" />
-  <link rel="stylesheet" href="/showcase/showcase.css" />
+  <link rel="stylesheet" href="/showcase/docs.css" />
   <script type="importmap">{ "imports": { "runeicons": "/node_modules/runeicons/dist/index.js" } }</script>
-  <script type="module" src="/showcase/showcase.js"></script>
+  <script type="module" src="/showcase/docs.js"></script>
 </head>
 <body>
 <div class="ds">
   <aside class="ds-side">
-    <div class="ds-brand">
+    <a class="ds-brand" href="#/foundations/overview">
       <span class="ds-brand__mark"><n-icon name="file-text" data-size="sm"></n-icon></span>
-      <div><div class="t-label">Noted</div><div class="t-caption t-tertiary">Design system v0.1</div></div>
-    </div>
-    <nav class="n-nav" data-n-nav>
-      <a class="n-nav__item" href="#foundations" aria-current="page"><n-icon name="layers"></n-icon>Foundations</a>
-      <a class="n-nav__item" href="#icons"><n-icon name="grid"></n-icon>Icons</a>
-      <a class="n-nav__item" href="#avatars"><n-icon name="users"></n-icon>Avatars</a>
-      <a class="n-nav__item" href="#components"><n-icon name="puzzle"></n-icon>Components<span class="n-count">28</span></a>
-      <a class="n-nav__item" href="#motion"><n-icon name="zap"></n-icon>Motion</a>
-      <a class="n-nav__item" href="#patterns"><n-icon name="kanban"></n-icon>Patterns</a>
-      <a class="n-nav__item" href="#charts"><n-icon name="chart-line"></n-icon>Charts</a>
-    </nav>
-    <div class="n-nav__section t-micro">Rules</div>
-    <div class="ds-stack t-caption t-secondary" style="padding: 0 var(--space-2-5)">
-      <span>Matter is the only typeface.</span>
-      <span>Rune icons only. Duotone by default, glass for features.</span>
-      <span>Inkfolk avatars seeded by user ID. Never initials.</span>
-      <span>Raw hex never leaves the token file.</span>
-    </div>
+      <span><span class="t-label">Noted</span><span class="t-caption t-tertiary">Design system 0.2</span></span>
+    </a>
+    <button class="n-input n-input--sm ds-side__search" data-n-command="command" type="button">
+      <n-icon name="search"></n-icon><span class="t-tertiary">Search docs</span><span class="n-kbd">⌘K</span>
+    </button>
+    <nav class="ds-side__nav" id="side-nav" aria-label="Docs"></nav>
   </aside>
 
   <main class="ds-main">
     <div class="ds-top">
-      <div class="n-input n-input--sm n-input--pill" style="width: 280px">
-        <n-icon name="search"></n-icon>
-        <input placeholder="Search tokens, components…" aria-label="Search" />
-        <span class="n-kbd">⌘K</span>
-      </div>
+      <nav class="n-breadcrumb" id="crumbs" aria-label="Breadcrumb"></nav>
       <div class="grow"></div>
-      <span class="t-caption t-tertiary">Icon style</span>
+      <span class="t-caption t-tertiary">Icons</span>
       <div class="n-tabs" id="icon-style" role="tablist" aria-label="Icon style">
         <button class="n-tabs__tab" role="tab" data-value="normal" aria-selected="false">Normal</button>
         <button class="n-tabs__tab" role="tab" data-value="duotone" aria-selected="true">Duotone</button>
         <button class="n-tabs__tab" role="tab" data-value="fill" aria-selected="false">Fill</button>
         <button class="n-tabs__tab" role="tab" data-value="pixelated" aria-selected="false">Pixel</button>
       </div>
+      <span class="t-caption t-tertiary">Avatars</span>
       <div class="n-tabs" id="avatar-style" role="tablist" aria-label="Avatar style">
         <button class="n-tabs__tab" role="tab" data-value="folk" aria-selected="true">Folk</button>
         <button class="n-tabs__tab" role="tab" data-value="ink" aria-selected="false">Ink</button>
       </div>
-      <button class="n-btn n-btn--outline n-btn--icon" id="theme-toggle" data-tooltip="Toggle theme" aria-label="Toggle theme"><n-icon name="sun" id="theme-icon"></n-icon></button>
+      <button class="n-btn n-btn--outline n-btn--icon" id="theme-toggle" data-tooltip="Toggle theme" data-tooltip-side="bottom" aria-label="Toggle theme"><n-icon name="sun" id="theme-icon"></n-icon></button>
     </div>
-    <section class="ds-section" id="foundations">
-      <header>
-        <span class="t-micro t-tertiary">01 · Foundations</span>
-        <h1 class="t-display">Quiet surfaces, loud content.</h1>
-        <p class="t-body-lg">Near-black layered surfaces separated by hairlines and a 1px inner highlight, never heavy borders. Blue does the work, violet marks focus and selection, everything else stays grey until it means something.</p>
-      </header>
-
-      <div class="ds-sub">
-        <h3 class="t-micro">Surfaces &amp; text</h3>
-        <div class="ds-grid ds-grid--4" id="semantic-swatches"></div>
-      </div>
-      <div class="ds-sub">
-        <h3 class="t-micro">Ramps</h3>
-        <div class="ds-stack" id="ramps"></div>
-      </div>
-      <div class="ds-sub">
-        <h3 class="t-micro">Type · Matter VF</h3>
-        <div class="n-card ds-panel">
-          <div class="ds-weights" id="weights"></div>
-          <div id="type-scale"></div>
-        </div>
-      </div>
-      <div class="ds-grid ds-grid--2">
-        <div class="ds-sub">
-          <h3 class="t-micro">Spacing · 4px grid</h3>
-          <div class="n-card ds-panel"><div class="ds-space" id="spacing"></div></div>
-        </div>
-        <div class="ds-sub">
-          <h3 class="t-micro">Radius</h3>
-          <div class="n-card ds-panel"><div class="ds-radius" id="radii"></div></div>
-        </div>
-      </div>
-      <div class="ds-sub">
-        <h3 class="t-micro">Elevation</h3>
-        <div class="ds-elev">
-          <div style="box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--border-subtle)">xs</div>
-          <div style="box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border-subtle)">sm</div>
-          <div style="box-shadow: var(--shadow-md), inset 0 0 0 1px var(--border-subtle)">md</div>
-          <div style="box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--border-subtle)">lg</div>
-          <div style="box-shadow: var(--shadow-xl), inset 0 0 0 1px var(--border-subtle)">xl</div>
-        </div>
-      </div>
-    </section>
-    <section class="ds-section" id="icons">
-      <header>
-        <span class="t-micro t-tertiary">02 · Icons</span>
-        <h2 class="t-h1">Rune icons, themed by tokens.</h2>
-        <p>Duotone is the default UI style. Normal, fill and pixelated are one attribute away, either globally (<code>data-icon-style</code> on the root) or per subtree. Glass is for feature moments: empty states, onboarding, hero tiles. The duotone greys are rewritten to <code>--ri-stroke</code> and <code>--ri-tone</code>, so icons follow the theme and animate state colour.</p>
-      </header>
-      <div class="ds-styles" id="style-compare"></div>
-      <div class="n-card ds-panel">
-        <div class="ds-row" style="justify-content: space-between">
-          <span class="t-micro t-tertiary">Semantic set · click to copy the name</span>
-          <span class="t-caption t-tertiary" id="icon-count"></span>
-        </div>
-        <div class="ds-icons" id="icon-grid"></div>
-      </div>
-      <div class="ds-sub">
-        <h3 class="t-micro">Glass · feature icons</h3>
-        <div class="ds-glass" id="glass-grid"></div>
-      </div>
-    </section>
-    <section class="ds-section" id="avatars">
-      <header>
-        <span class="t-micro t-tertiary">03 · Avatars</span>
-        <h2 class="t-h1">Inkfolk, seeded by user ID.</h2>
-        <p>Same ID, same face, forever. No uploads to moderate, no initials. Folk is the default; Ink is the quieter alternative for dense lists. Flip it in the top bar.</p>
-      </header>
-      <div class="ds-grid ds-grid--3">
-        <div class="n-card ds-panel">
-          <span class="t-micro">Sizes</span>
-          <div class="ds-row" style="align-items: end">
-            <n-avatar seed="usr_01HZ8K2Q" data-size="xs"></n-avatar>
-            <n-avatar seed="usr_01HZ8K2Q" data-size="sm"></n-avatar>
-            <n-avatar seed="usr_01HZ8K2Q"></n-avatar>
-            <n-avatar seed="usr_01HZ8K2Q" data-size="lg"></n-avatar>
-            <n-avatar seed="usr_01HZ8K2Q" data-size="xl" motion></n-avatar>
-          </div>
-        </div>
-        <div class="n-card ds-panel" style="--ring: var(--bg-raised)">
-          <span class="t-micro">Presence</span>
-          <div class="ds-row">
-            <n-avatar seed="usr_3M9XQ1" data-size="lg" data-presence="online"></n-avatar>
-            <n-avatar seed="usr_7TR0BB" data-size="lg" data-presence="away"></n-avatar>
-            <n-avatar seed="usr_A92KLM" data-size="lg" data-presence="busy"></n-avatar>
-            <n-avatar seed="usr_ZQ55PX" data-size="lg" data-presence="offline"></n-avatar>
-          </div>
-        </div>
-        <div class="n-card ds-panel" style="--ring: var(--bg-raised)">
-          <span class="t-micro">Stack · hover to spread</span>
-          <div class="ds-row">
-            <div class="n-avatar-stack">
-              <n-avatar seed="usr_3M9XQ1"></n-avatar>
-              <n-avatar seed="usr_7TR0BB"></n-avatar>
-              <n-avatar seed="usr_A92KLM"></n-avatar>
-              <n-avatar seed="usr_ZQ55PX"></n-avatar>
-              <n-avatar seed="usr_K1N8DE"></n-avatar>
-              <n-avatar seed="usr_P0LL4R"></n-avatar>
-            </div>
-            <span class="n-avatar-stack__more">+8</span>
-          </div>
-        </div>
-      </div>
-    </section>
-    <section class="ds-section" id="components">
-      <header>
-        <span class="t-micro t-tertiary">04 · Components</span>
-        <h2 class="t-h1">Every state is animated.</h2>
-        <p>Press scales, springs settle, labels morph instead of swapping, colours cross-fade. Celebration (confetti) is reserved for completion: finishing a list, saving something that took effort, a first. Never for routine clicks.</p>
-      </header>
-
-      <div class="ds-grid ds-grid--2">
-        <div class="n-card ds-panel">
-          <span class="t-micro">Buttons</span>
-          <div class="ds-row">
-            <button class="n-btn n-btn--primary">Primary</button>
-            <button class="n-btn">Secondary</button>
-            <button class="n-btn n-btn--contrast">Contrast</button>
-            <button class="n-btn n-btn--outline">Outline</button>
-            <button class="n-btn n-btn--ghost">Ghost</button>
-            <button class="n-btn n-btn--danger"><n-icon name="trash"></n-icon>Delete</button>
-          </div>
-          <div class="ds-row">
-            <button class="n-btn n-btn--primary n-btn--sm">Small</button>
-            <button class="n-btn n-btn--primary">Medium</button>
-            <button class="n-btn n-btn--primary n-btn--lg">Large</button>
-            <button class="n-btn n-btn--primary n-btn--xl"><n-icon name="plus"></n-icon>New note</button>
-            <button class="n-btn n-btn--icon" aria-label="Settings" data-tooltip="Settings"><n-icon name="settings"></n-icon></button>
-            <button class="n-btn n-btn--icon n-btn--square n-btn--ghost" aria-label="More" data-tooltip="More"><n-icon name="more"></n-icon></button>
-          </div>
-          <span class="t-micro">State morphs</span>
-          <div class="ds-row">
-            <button class="n-btn n-btn--primary" data-n-async data-success-label="Published" data-confetti><n-icon name="send"></n-icon>Publish</button>
-            <button class="n-btn n-btn--contrast" data-n-async data-success-label="Saved">Save</button>
-            <button class="n-btn" data-n-async="fail" data-error-label="Failed">Sync (fails)</button>
-            <div class="ds-relative">
-              <div class="n-btn-group">
-                <button class="n-btn n-btn--primary" data-n-toast="Download started" data-toast-icon="download" data-toast-tone="info"><n-icon name="download"></n-icon>Download</button>
-                <button class="n-btn n-btn--primary" data-n-menu="dl-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Download options"><n-icon name="chevron-down" variant="normal"></n-icon></button>
-              </div>
-              <div class="n-menu" id="dl-menu" role="menu" style="top: calc(100% + 8px); left: 0; --origin: top left">
-                <button class="n-menu__item" role="menuitem" data-toast="PNG exported"><n-icon name="image"></n-icon>PNG<span class="n-kbd">⌘E</span></button>
-                <button class="n-menu__item" role="menuitem" data-toast="PDF exported"><n-icon name="file-text"></n-icon>PDF</button>
-                <button class="n-menu__item" role="menuitem" data-toast="Markdown exported"><n-icon name="code"></n-icon>Markdown</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="n-card ds-panel">
-          <span class="t-micro">Selection controls</span>
-          <div class="ds-row" style="gap: var(--space-6)">
-            <label class="n-switch"><input type="checkbox" checked /><span class="n-switch__track"><span class="n-switch__thumb"></span></span>Sync</label>
-            <label class="n-switch"><input type="checkbox" /><span class="n-switch__track"><span class="n-switch__thumb"></span></span>Offline</label>
-            <label class="n-checkbox"><input type="checkbox" checked /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Checked</label>
-            <label class="n-checkbox"><input type="checkbox" /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Unchecked</label>
-          </div>
-          <div class="ds-row" style="gap: var(--space-6)">
-            <label class="n-radio"><input type="radio" name="vis" checked />Private</label>
-            <label class="n-radio"><input type="radio" name="vis" />Team</label>
-            <label class="n-radio"><input type="radio" name="vis" />Public</label>
-          </div>
-          <div class="ds-row" style="flex-wrap: nowrap">
-            <span class="t-label t-secondary" style="width: 64px">Opacity</span>
-            <input type="range" class="n-slider" min="0" max="100" value="64" data-output="op-out" aria-label="Opacity" />
-            <output id="op-out" class="t-num t-label" style="width: 32px; text-align: end">64</output>
-          </div>
-          <span class="t-micro">Tabs · three skins, one indicator</span>
-          <div class="n-tabs n-tabs--pills" role="tablist">
-            <button class="n-tabs__tab" role="tab" aria-selected="false">All Workspace</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="true">Personal</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="false">Team <span class="n-count n-count--alert">3</span></button>
-            <button class="n-tabs__tab" role="tab" aria-selected="false">Community</button>
-          </div>
-          <div class="n-tabs n-tabs--stretch" role="tablist" style="max-width: 340px">
-            <button class="n-tabs__tab" role="tab" aria-selected="false">Instant</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="true">Ease</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="false">Spring</button>
-          </div>
-          <div class="n-tabs n-tabs--underline" role="tablist" style="border-bottom: 1px solid var(--border-subtle)">
-            <button class="n-tabs__tab" role="tab" aria-selected="true">Overview</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="false">All automations</button>
-            <button class="n-tabs__tab" role="tab" aria-selected="false">History</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="ds-grid ds-grid--3">
-        <div class="n-card ds-panel">
-          <span class="t-micro">Inputs</span>
-          <div class="n-field">
-            <label class="n-field__label" for="f-title">Title</label>
-            <div class="n-input"><input id="f-title" placeholder="Untitled note" /></div>
-          </div>
-          <div class="n-field">
-            <label class="n-field__label" for="f-search">Search</label>
-            <div class="n-input"><n-icon name="search"></n-icon><input id="f-search" placeholder="Search email or someone…" /><span class="n-kbd">⌘K</span></div>
-          </div>
-          <div class="n-field" id="email-field">
-            <label class="n-field__label" for="f-email">Invite</label>
-            <div class="n-input"><n-icon name="mail"></n-icon><input id="f-email" placeholder="name@company.com" /></div>
-            <span class="n-field__hint">Press Enter. Invalid input shakes.</span>
-          </div>
-        </div>
-
-        <div class="n-card ds-panel">
-          <span class="t-micro">Linked value · radius</span>
-          <div class="ds-row" style="gap: var(--space-8)">
-            <span class="t-h4 t-secondary" style="font-weight: 400">Radius</span>
-            <div class="n-quad">
-              <div class="n-input"><input value="16" inputmode="numeric" aria-label="Top left" /></div>
-              <div class="n-input"><input value="16" inputmode="numeric" aria-label="Top right" /></div>
-              <div class="n-input"><input value="16" inputmode="numeric" aria-label="Bottom left" /></div>
-              <div class="n-input"><input value="16" inputmode="numeric" aria-label="Bottom right" /></div>
-              <button class="n-quad__link" aria-pressed="true" aria-label="Link corners" data-tooltip="Link corners"><n-icon name="link" variant="normal" data-size="sm"></n-icon></button>
-            </div>
-          </div>
-          <span class="t-caption t-tertiary">Linked: typing in one corner pops the others into sync.</span>
-        </div>
-
-        <div class="n-card ds-panel">
-          <span class="t-micro">Feedback</span>
-          <div class="ds-row">
-            <button class="n-btn" data-n-toast="Note saved" data-toast-desc="Synced to all devices.">Toast</button>
-            <button class="n-btn" data-n-toast="Workspace created" data-toast-desc="Invite people to get going." data-toast-icon="star" data-toast-tone="accent" data-confetti>Toast + confetti</button>
-            <button class="n-btn" data-n-dialog="demo-dialog">Dialog</button>
-          </div>
-          <div class="ds-row">
-            <span class="n-tag" data-dot data-color="green">Live</span>
-            <span class="n-tag" data-color="blue">Design</span>
-            <span class="n-tag" data-color="violet">v2.1</span>
-            <span class="n-tag" data-color="orange">Review</span>
-            <span class="n-tag" data-color="coral">Blocked</span>
-            <span class="n-tag">Draft</span>
-          </div>
-          <div class="ds-row">
-            <span class="n-dot" data-pulse></span><span class="t-caption t-secondary">Live sync</span>
-            <span class="n-count" id="bump-count">3</span>
-            <button class="n-btn n-btn--sm n-btn--ghost" id="bump-btn"><n-icon name="plus" variant="normal"></n-icon>Bump</button>
-          </div>
-          <div class="n-progress" style="--value: 0.62"><div class="n-progress__bar"></div></div>
-        </div>
-      </div>
-
-      <div class="ds-grid ds-grid--2">
-        <div class="n-card ds-panel" style="max-width: 520px">
-          <span class="t-micro">Column settings · chips, swatches, morphing tag</span>
-          <div class="ds-row" style="justify-content: space-between">
-            <span class="t-secondary">Attributes</span>
-            <div class="ds-row" style="gap: var(--space-2)">
-              <span class="n-chip"><span class="n-chip__glyph">A</span>Badge<button class="n-chip__remove" data-n-chip-remove aria-label="Remove Badge"><n-icon name="close" variant="normal" data-size="xs"></n-icon></button></span>
-              <span class="n-chip"><span class="n-chip__glyph" style="background: var(--bg-active); color: var(--text-secondary)">◎</span>Icon<button class="n-chip__remove" data-n-chip-remove aria-label="Remove Icon"><n-icon name="close" variant="normal" data-size="xs"></n-icon></button></span>
-              <span class="n-chip"><span class="n-chip__glyph" style="background: var(--tag-teal-bg); color: var(--tag-teal-fg)">#</span>Count<button class="n-chip__remove" data-n-chip-remove aria-label="Remove Count"><n-icon name="close" variant="normal" data-size="xs"></n-icon></button></span>
-            </div>
-          </div>
-          <div class="ds-row" style="justify-content: space-between">
-            <span class="t-secondary">Preview</span>
-            <span class="n-tag" id="tag-preview" style="--tag-bg: var(--tag-violet-bg); --tag-fg: var(--tag-violet-fg)">Category</span>
-          </div>
-          <div class="n-swatches" role="radiogroup" aria-label="Tag color" data-target="tag-preview" id="swatches"></div>
-        </div>
-
-        <div class="n-card ds-panel">
-          <span class="t-micro">Loading &amp; empty</span>
-          <div class="ds-grid ds-grid--2">
-            <div class="ds-stack">
-              <div class="n-skeleton" style="height: 14px; width: 60%"></div>
-              <div class="n-skeleton" style="height: 120px; border-radius: var(--radius-2xl)"></div>
-              <div class="n-skeleton" style="height: 12px; width: 85%"></div>
-              <div class="n-skeleton" style="height: 12px; width: 40%"></div>
-            </div>
-            <div class="n-empty">
-              <span class="n-empty__icon"><n-icon name="alert" variant="glass" data-size="xl"></n-icon></span>
-              <span class="t-label t-strong">Nothing needs attention</span>
-              <span class="t-caption t-tertiary">You're caught up. New flags will show here.</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-    <section class="ds-section" id="motion">
-      <header>
-        <span class="t-micro t-tertiary">05 · Motion</span>
-        <h2 class="t-h1">Springs are tokens too.</h2>
-        <p>Springs are defined physically (stiffness, damping, mass) and compiled to CSS <code>linear()</code> curves with their own settle duration, so CSS transitions, WAAPI and View Transitions all share one feel. Reduced motion collapses every duration to 1ms and turns confetti off.</p>
-      </header>
-      <div class="n-card ds-panel">
-        <div class="ds-row" style="justify-content: space-between">
-          <span class="t-micro t-tertiary">Easing &amp; springs</span>
-          <button class="n-btn n-btn--sm" id="play-motion"><n-icon name="play"></n-icon>Play</button>
-        </div>
-        <div class="ds-motion" id="motion-rows"></div>
-      </div>
-    </section>
-    <section class="ds-section" id="patterns">
-      <header>
-        <span class="t-micro t-tertiary">06 · Patterns</span>
-        <h2 class="t-h1">The references, rebuilt from tokens.</h2>
-        <p>Activity feed and knowledge base, composed only from the components above. If a screen needs a value that is not a token, the token set is missing something. Fix it there, not in the screen.</p>
-      </header>
-
-      <div class="ds-grid" style="grid-template-columns: 440px 1fr; align-items: start">
-        <div class="ds-window">
-          <div class="ds-window__bar"><i></i><i></i><i></i></div>
-          <div class="ds-activity" style="--ring: var(--bg-app)">
-            <header>
-              <button class="n-btn n-btn--ghost n-btn--icon" aria-label="Back"><n-icon name="arrow-left" variant="normal"></n-icon></button>
-              <h3 class="t-h2" style="flex: 1">Activity</h3>
-              <button class="n-btn n-btn--ghost n-btn--icon" aria-label="Filter" data-tooltip="Filter"><n-icon name="filter" variant="normal"></n-icon></button>
-            </header>
-            <div class="n-tabs n-tabs--pills" role="tablist" style="padding-inline: var(--space-2)">
-              <button class="n-tabs__tab" role="tab" aria-selected="false">All</button>
-              <button class="n-tabs__tab" role="tab" aria-selected="true">Personal</button>
-              <button class="n-tabs__tab" role="tab" aria-selected="false">Team <span class="n-count n-count--alert">3</span></button>
-              <button class="n-tabs__tab" role="tab" aria-selected="false">Community</button>
-            </div>
-            <div class="n-feed">
-              <article class="n-feed__item" style="--i: 0">
-                <div class="n-feed__kind"><n-icon name="chat" variant="glass" data-size="xl"></n-icon></div>
-                <div class="n-feed__body">
-                  <div class="n-feed__head"><n-avatar seed="usr_3M9XQ1" data-size="sm"></n-avatar><div><b>Benjamin</b> <span>commented on</span> <b>Sora UI Kit</b></div><time>1h</time></div>
-                  <div class="n-feed__content">
-                    <p class="t-body-sm">What a good design! I like how you dealt with the spacing. Where can I get this file?</p>
-                    <div class="n-feed__reply"><n-avatar seed="usr_K1N8DE" data-size="sm"></n-avatar><span><span class="n-mention">@Benjamin</span> here is the link <a href="#">noted.so/kit</a></span></div>
-                    <form class="n-composer" data-empty>
-                      <n-avatar seed="usr_K1N8DE" data-size="xs"></n-avatar>
-                      <div class="n-input n-input--pill"><input placeholder="Write a comment" aria-label="Write a comment" /><n-icon name="paperclip" variant="normal" data-size="sm"></n-icon></div>
-                      <button class="n-btn n-btn--sm" type="submit">Send</button>
-                    </form>
-                  </div>
-                </div>
-              </article>
-              <article class="n-feed__item" data-active style="--i: 1">
-                <div class="n-feed__kind"><n-icon name="images" variant="glass" data-size="xl"></n-icon></div>
-                <div class="n-feed__body">
-                  <div class="n-feed__head"><n-avatar seed="usr_7TR0BB" data-size="sm"></n-avatar><div><b>Jacob</b> <span>added 4 images to</span> <b>Moodboard</b></div><time>8h</time></div>
-                  <div class="n-feed__content">
-                    <div class="ds-photo ds-relative">
-                      <div class="n-menu" id="photo-menu" role="menu" style="top: 12px; right: 12px">
-                        <button class="n-menu__item" role="menuitem" data-toast="Following Jacob" data-toast-icon="user-plus"><n-icon name="user-plus"></n-icon>Follow Jacob</button>
-                        <button class="n-menu__item" role="menuitem" data-toast="Link copied" data-toast-icon="link"><n-icon name="copy"></n-icon>Copy link</button>
-                        <button class="n-menu__item" role="menuitem" data-toast="Bookmarked" data-toast-icon="bookmark"><n-icon name="bookmark"></n-icon>Bookmark</button>
-                        <div class="n-menu__sep"></div>
-                        <button class="n-menu__item" role="menuitem" data-danger data-toast="Hidden from feed" data-toast-icon="eye-off" data-toast-tone="danger"><n-icon name="eye-off"></n-icon>Hide</button>
-                      </div>
-                    </div>
-                    <div class="ds-photo-actions">
-                      <div class="n-btn-group">
-                        <button class="n-btn n-btn--primary n-btn--sm" data-n-toast="Download started" data-toast-icon="download" data-toast-tone="info">Download</button>
-                        <button class="n-btn n-btn--primary n-btn--sm" aria-label="Download options"><n-icon name="chevron-down" variant="normal" data-size="xs"></n-icon></button>
-                      </div>
-                      <button class="n-btn n-btn--contrast n-btn--sm">Use image</button>
-                      <span class="grow"></span>
-                      <button class="n-like" aria-pressed="false" aria-label="Like"><n-icon name="heart"></n-icon><span data-count>12</span></button>
-                      <button class="n-btn n-btn--icon n-btn--sm" data-n-menu="photo-menu" aria-haspopup="menu" aria-expanded="false" aria-label="More"><n-icon name="more"></n-icon></button>
-                    </div>
-                  </div>
-                </div>
-              </article>
-              <article class="n-feed__item" style="--i: 2">
-                <div class="n-feed__kind"><n-icon name="heart" variant="glass" data-size="xl"></n-icon></div>
-                <div class="n-feed__body">
-                  <div class="n-feed__head"><div class="n-avatar-stack" style="--ring: var(--bg-app)">
-                    <n-avatar seed="usr_3M9XQ1" data-size="sm"></n-avatar><n-avatar seed="usr_7TR0BB" data-size="sm"></n-avatar><n-avatar seed="usr_A92KLM" data-size="sm"></n-avatar><n-avatar seed="usr_ZQ55PX" data-size="sm"></n-avatar><n-avatar seed="usr_P0LL4R" data-size="sm"></n-avatar>
-                  </div><time>12h</time></div>
-                  <div class="n-feed__content"><div class="t-body-sm"><b class="t-strong">Benjamin</b> <span class="t-tertiary">and</span> <b class="t-strong">8 others</b> <span class="t-tertiary">liked your note</span></div>
-                  <div class="n-attachment n-card--interactive">
-                    <div class="ds-stack" style="gap: var(--space-1)"><span class="t-label t-strong">Understand the design language</span><span class="t-caption t-tertiary">Regardless of the platform, it's crucial you understand its design language…</span></div>
-                    <div class="ds-thumb"><n-icon name="file-text" variant="glass" data-size="xl"></n-icon></div>
-                  </div></div>
-                </div>
-              </article>
-            </div>
-          </div>
-        </div>
-
-        <div class="ds-window">
-          <div class="ds-kb">
-            <div class="ds-kb__side" style="--ring: var(--bg-surface)">
-              <div class="ds-workspace">
-                <n-avatar seed="ws_ACME_01" shape="rounded" data-size="md"></n-avatar>
-                <div class="grow"><span class="t-label">Acme Workspace</span><span class="t-caption t-tertiary">12 members</span></div>
-                <n-icon name="arrow-up-down" variant="normal" data-size="sm"></n-icon>
-              </div>
-              <div class="n-input n-input--sm"><n-icon name="search"></n-icon><input placeholder="Search" aria-label="Search" /><span class="n-kbd">⌘K</span></div>
-              <nav class="n-nav" data-n-nav>
-                <button class="n-nav__item" aria-current="page"><n-icon name="home"></n-icon>Home</button>
-                <button class="n-nav__item"><n-icon name="comment"></n-icon>Ask Noted</button>
-                <button class="n-nav__item"><n-icon name="puzzle"></n-icon>Integrations<span class="n-count n-count--accent">3</span></button>
-                <button class="n-nav__item"><n-icon name="chart"></n-icon>Insights</button>
-              </nav>
-              <div class="n-nav__section t-micro">Knowledge base <button class="n-btn n-btn--ghost n-btn--icon n-btn--sm" aria-label="Add" style="--btn-h: 20px"><n-icon name="plus" variant="normal" data-size="xs"></n-icon></button></div>
-              <div class="n-tree" role="tree">
-                <button class="n-tree__row" aria-expanded="true" aria-selected="true" style="--depth: 0"><span class="n-tree__chevron"><n-icon name="chevron-down" variant="normal"></n-icon></span><span class="n-tree__folder" style="--folder: var(--gray-500)"></span>General Knowledge</button>
-                <div class="n-tree__group"><div>
-                  <button class="n-tree__row" aria-expanded="true" style="--depth: 1"><span class="n-tree__chevron"><n-icon name="chevron-down" variant="normal"></n-icon></span><span class="n-tree__folder" style="--folder: var(--violet-400)"></span>Onboarding<span class="n-count">15</span></button>
-                  <div class="n-tree__group"><div>
-                    <button class="n-tree__row" style="--depth: 2.4"><span class="n-tree__folder" style="--folder: var(--violet-300)"></span>Subfolder 1<span class="n-count">5</span></button>
-                    <button class="n-tree__row" style="--depth: 2.4"><span class="n-tree__folder" style="--folder: var(--violet-300)"></span>Subfolder 2<span class="n-count">10</span></button>
-                  </div></div>
-                  <button class="n-tree__row" style="--depth: 1.6"><span class="n-tree__folder" style="--folder: var(--gray-500)"></span>Integrations<span class="n-count">5</span></button>
-                  <button class="n-tree__row" style="--depth: 1.6"><span class="n-tree__folder" style="--folder: var(--amber-400)"></span>Documents<span class="n-count">10</span></button>
-                  <button class="n-tree__row" style="--depth: 1.6"><span class="n-tree__folder" style="--folder: var(--violet-400)"></span>Brand Assets<span class="n-count">22</span></button>
-                </div></div>
-                <button class="n-tree__row" aria-expanded="false" style="--depth: 0"><span class="n-tree__chevron"><n-icon name="chevron-down" variant="normal"></n-icon></span><span class="n-tree__folder" style="--folder: var(--blue-500)"></span>Onboarding Design</button>
-                <div class="n-tree__group" hidden><div><button class="n-tree__row" style="--depth: 1.6"><span class="n-tree__folder" style="--folder: var(--blue-300)"></span>Flows<span class="n-count">4</span></button></div></div>
-                <button class="n-tree__row" aria-expanded="false" style="--depth: 0"><span class="n-tree__chevron"><n-icon name="chevron-down" variant="normal"></n-icon></span><span class="n-tree__folder" style="--folder: var(--red-500)"></span>Team Interviews</button>
-                <div class="n-tree__group" hidden><div><button class="n-tree__row" style="--depth: 1.6"><span class="n-tree__folder" style="--folder: var(--red-300)"></span>Q4<span class="n-count">9</span></button></div></div>
-              </div>
-            </div>
-            <div class="ds-kb__main">
-              <nav class="n-breadcrumb" aria-label="Breadcrumb"><a href="#">Knowledge Base</a><n-icon name="chevron-right" variant="normal" data-size="xs"></n-icon><span aria-current="page">General Knowledge</span></nav>
-              <h3 class="t-h3">Folders</h3>
-              <div class="ds-kb__folders">
-                <div class="n-folder" tabindex="0" aria-selected="true">
-                  <div class="n-folder__art"><div class="n-folder__back"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__front" style="--ring: transparent"><div class="n-avatar-stack"><n-avatar seed="usr_A92KLM" data-size="xs"></n-avatar><n-avatar seed="usr_ZQ55PX" data-size="xs"></n-avatar></div><span class="n-tag" style="--tag-bg: rgb(0 0 0 / 0.35); --tag-fg: #fff">Updated 2h</span></div></div>
-                  <div><div class="n-folder__name">Onboarding</div><div class="n-folder__meta">15 files · 3 subfolders</div></div>
-                </div>
-                <div class="n-folder" tabindex="0" data-color="blue">
-                  <div class="n-folder__art"><div class="n-folder__back"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__front"><span></span><span class="n-tag" style="--tag-bg: rgb(255 255 255 / 0.22); --tag-fg: #fff">v2.1</span></div></div>
-                  <div><div class="n-folder__name">Design System</div><div class="n-folder__meta">22 files · fonts &amp; colors</div></div>
-                </div>
-                <div class="n-folder" tabindex="0" data-color="dark">
-                  <div class="n-folder__art"><div class="n-folder__back"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__paper"></div><div class="n-folder__front"><span></span><span class="n-tag" style="--tag-bg: rgb(0 0 0 / 0.45); --tag-fg: #fff">ZIP · 1.2 GB</span></div></div>
-                  <div><div class="n-folder__name">Zipped</div><div class="n-folder__meta">22 files · archive</div></div>
-                </div>
-              </div>
-              <div class="ds-row" style="justify-content: space-between">
-                <h3 class="t-h3">Files</h3>
-                <span class="t-caption t-tertiary"><span class="n-count" data-n-selected-for="files-table">0</span> selected</span>
-              </div>
-              <table class="n-table" id="files-table">
-                <thead><tr>
-                  <th style="width: 44px"><label class="n-checkbox" aria-label="Select all"><input type="checkbox" /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label></th>
-                  <th>Name</th><th>Added by</th><th style="text-align: end">Size</th>
-                </tr></thead>
-                <tbody id="files-body"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-    <section class="ds-section" id="charts">
-      <header>
-        <span class="t-micro t-tertiary">07 · Charts</span>
-        <h2 class="t-h1">From graph to folder, one palette.</h2>
-        <p>Eight categorical slots in a fixed order, validated for colour-vision deficiency on both surfaces. Light mode has four slots under 3:1 contrast, so charts there always carry a legend or direct labels. Status colours never double as series.</p>
-      </header>
-      <div class="n-card">
-        <div class="ds-stats">
-          <div class="n-stat"><span class="n-stat__label"><n-icon name="clock" data-size="sm"></n-icon>Time saved</span><span class="n-stat__value"><span id="stat-hours"></span>h</span><span class="n-stat__delta" data-trend="up"><n-icon name="arrow-up-right" variant="normal" data-size="xs"></n-icon>12.4% this week</span></div>
-          <div class="n-stat"><span class="n-stat__label"><n-icon name="file-text" data-size="sm"></n-icon>Notes written</span><span class="n-stat__value" id="stat-notes"></span><span class="n-stat__delta" data-trend="up"><n-icon name="arrow-up-right" variant="normal" data-size="xs"></n-icon>8.1%</span></div>
-          <div class="n-stat"><span class="n-stat__label"><n-icon name="users" data-size="sm"></n-icon>Active editors</span><span class="n-stat__value" id="stat-editors"></span><span class="n-stat__delta" data-trend="down"><n-icon name="arrow-down" variant="normal" data-size="xs"></n-icon>2.3%</span></div>
-        </div>
-      </div>
-      <div class="ds-grid" style="grid-template-columns: 2fr 1fr">
-        <div class="n-card ds-panel">
-          <div class="ds-row" style="justify-content: space-between"><span class="t-label t-strong">Notes created vs edited</span><button class="n-btn n-btn--sm n-btn--ghost" id="reroll"><n-icon name="refresh" variant="normal"></n-icon>Shuffle data</button></div>
-          <div id="line-chart"></div>
-        </div>
-        <div class="n-card ds-panel">
-          <span class="t-label t-strong">Notes by weekday</span>
-          <div id="bar-chart"></div>
-        </div>
-      </div>
-      <div class="ds-grid ds-grid--2">
-        <div class="n-card ds-panel" data-n-celebrate-when-done>
-          <div class="ds-row" style="justify-content: space-between"><span class="t-label t-strong">Launch checklist</span><span class="t-caption t-tertiary">Check all four</span></div>
-          <div class="n-progress" style="--value: 0.25"><div class="n-progress__bar"></div></div>
-          <div class="ds-checklist">
-            <label class="n-checkbox"><input type="checkbox" checked /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>Tokens generated</span></label>
-            <label class="n-checkbox"><input type="checkbox" /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>Screens ported</span></label>
-            <label class="n-checkbox"><input type="checkbox" /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>Light theme reviewed</span></label>
-            <label class="n-checkbox"><input type="checkbox" /><span class="n-checkbox__box"><span class="n-checkbox__dash"></span><svg viewBox="0 0 24 24"><path class="n-check-draw" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>Reduced motion tested</span></label>
-          </div>
-        </div>
-        <div class="n-card ds-panel">
-          <span class="t-label t-strong">Categorical slots</span>
-          <div class="ds-ramp" style="--n: 8" id="chart-slots"></div>
-          <span class="t-caption t-tertiary">Slots are assigned in this order and never cycled. A ninth series folds into "Other".</span>
-        </div>
-      </div>
-    </section>
+    <article class="ds-page" id="page" tabindex="-1"></article>
+    <footer class="ds-pager" id="pager"></footer>
   </main>
 </div>
+
+<dialog class="n-command" id="command" aria-label="Search docs">
+  <div class="n-command__search"><n-icon name="search"></n-icon><input placeholder="Search components, tokens, foundations…" aria-label="Search" /><span class="n-kbd">esc</span></div>
+  <div class="n-command__list" id="command-list"><span class="n-command__highlight" aria-hidden="true"></span></div>
+  <div class="n-command__empty" hidden>No results. Try a component name like “select”.</div>
+  <div class="n-command__footer"><span><span class="n-kbd">↑</span><span class="n-kbd">↓</span>move</span><span><span class="n-kbd">↵</span>open</span><span><span class="n-kbd">esc</span>close</span></div>
+</dialog>
 
 <dialog class="n-dialog" id="demo-dialog" aria-labelledby="dlg-title">
   <div class="n-dialog__header">
@@ -560,6 +70,25 @@
     <div class="ds-row" style="gap: var(--space-2)">
       <button class="n-btn" data-n-dialog-close>Cancel</button>
       <button class="n-btn n-btn--contrast" data-n-async data-success-label="Shared">Share</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="n-drawer" id="demo-drawer" aria-labelledby="drawer-title">
+  <div class="n-drawer__inner">
+    <div class="n-dialog__header">
+      <h2 class="t-h3" id="drawer-title">Folder settings</h2>
+      <button class="n-btn n-btn--ghost n-btn--icon n-btn--sm" data-n-dialog-close aria-label="Close"><n-icon name="close" variant="normal"></n-icon></button>
+    </div>
+    <div class="n-dialog__body">
+      <div class="n-field"><label class="n-field__label" for="dr-name">Name</label><div class="n-input"><input id="dr-name" value="Onboarding" /></div></div>
+      <label class="n-switch"><input type="checkbox" checked /><span class="n-switch__track"><span class="n-switch__thumb"></span></span>Visible to the whole workspace</label>
+      <label class="n-switch"><input type="checkbox" /><span class="n-switch__track"><span class="n-switch__thumb"></span></span>Notify members on new files</label>
+      <div class="n-alert" data-tone="info"><n-icon name="info"></n-icon><div><div class="n-alert__title">12 people can see this folder</div><div class="n-alert__desc">Changing visibility notifies them.</div></div><span></span></div>
+    </div>
+    <div class="n-dialog__footer">
+      <button class="n-btn n-btn--ghost n-btn--danger"><n-icon name="trash"></n-icon>Delete</button>
+      <div class="ds-row" style="gap: var(--space-2)"><button class="n-btn" data-n-dialog-close>Cancel</button><button class="n-btn n-btn--contrast" data-n-async data-success-label="Saved">Save</button></div>
     </div>
   </div>
 </dialog>

@@ -20,7 +20,7 @@ design-system/
 │  └─ index.js               init() + re-exports
 ├─ src/vendor/inkfolk/       Inkfolk renderer (MIT), built from mdanassaif/inkfolk @ 7582c8a
 ├─ src/fonts/Matter-VF.woff2 NOT committed (licensed). Drop your copy here.
-└─ showcase/                 living reference page
+└─ showcase/                 docs site: specs.js (component specs), docs.js (renderer), patterns.html
 ```
 
 ## Run it
@@ -67,7 +67,7 @@ Bare imports (`runeicons`) need a bundler or an import map. The showcase uses an
 | Type | `--text-{display-xl,display,h1…h4,body-lg,body,body-sm,label,caption,micro}-{size,line,tracking,weight}` | Classes `.t-*` apply them |
 | Space | `--space-{0,px,0-5,1…24}` | 4px grid |
 | Radius | `--radius-{xs,sm,md,lg,xl,2xl,3xl,4xl,window,pill}` | Controls 10 to 12, cards 20, windows 20, pills everywhere for buttons |
-| Elevation | `--shadow-{xs,sm,md,lg,xl,inset}`, `--ring-focus` | Shadow strength is a theme token, so dark shadows are deeper |
+| Elevation | `--bg-*` surface step + `--border-{subtle,default,strong,heavy,selected}` | No shadows anywhere. Levels 0 to 4 are documented in `tokens.elevation`; focus is a 2px `--border-focus` outline |
 | Motion | `--duration-*`, `--ease-*`, `--spring-{snappy,smooth,bouncy,wobbly,gentle}` + `-duration`, `--stagger-*` | |
 
 ### Springs

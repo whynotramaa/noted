@@ -11,4 +11,5 @@ Everything visual comes from `design-system/`. Read `design-system/README.md` be
 - **Avatars:** never initials. Always Inkfolk through `<n-avatar seed="…">` or `avatarSvg()`, styles `folk` (default) or `ink`, **seeded by the user's stable ID**, never by name or email. Workspaces use their workspace ID with `shape="rounded"`.
 - **Motion:** use the duration, easing and spring tokens. Every state change animates (hover, press, select, open, close, success, error). Confetti is only for real completion moments (finishing a list, publishing, a first), never routine clicks. Everything must respect `prefers-reduced-motion`; the tokens already collapse durations to 1ms there.
 - **Charts:** categorical colours `--chart-1` to `--chart-8` in order, never cycled. Two or more series always get a legend. Status colours never stand in for a series.
+- **No shadows:** no box-shadow, drop-shadow or text-shadow anywhere. Elevation is a surface step plus a thin border (`tokens.elevation` levels 0 to 4). Focus is an outline, never a shadow ring.
 - **Themes:** dark is the default, light is first class. Check both.

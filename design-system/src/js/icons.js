@@ -81,6 +81,7 @@ export const ICON_NAMES = {
   menu: ["layouts-menu", null],
   grid: ["layouts-grid-2x2", null],
   kanban: ["layouts-kanban", null],
+  columns: ["layouts-columns-3", null],
   layers: ["layouts-layers-2", null],
   sidebar: ["layouts-panel-left", null],
   chart: ["metrics-chart-bar", "glass-chart-4-2"],

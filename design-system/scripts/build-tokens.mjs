@@ -4,87 +4,99 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tokens = JSON.parse(readFileSync(resolve(root, "tokens/tokens.json"), "utf8"));
-const { primitive, theme, font, text, space, radius, size, blur, z, motion } = tokens;
+const { primitive, theme, font, text, space, radius, size, blur, z, motion, layout, opacity, component, elevation } = tokens;
 
-const resolveRef = (value) =>
-  typeof value === "string"
-    ? value.replace(/\{([a-z]+)\.([\w-]+)\}/g, (_, hue, step) => {
-        const hit = primitive[hue]?.[step];
-        if (!hit) throw new Error(`Unknown token reference {${hue}.${step}}`);
-        return hit;
-      })
-    : value;
+const refGroups = new Set(["space", "radius", "size", "border-width", "text", "weight", "blur", "z", "duration", "ease", "spring", "stagger", "opacity", "layout"]);
+
+function resolveRef(value, path) {
+  if (typeof value !== "string") return value;
+  return value.replace(/\{([\w-]+)\.([\w-]+)\}/g, (_, group, key) => {
+    if (primitive[group]) {
+      const hit = primitive[group][key];
+      if (!hit) throw new Error(`${path}: unknown primitive {${group}.${key}}`);
+      return hit;
+    }
+    if (group === "color") {
+      if (!(key in theme.dark)) throw new Error(`${path}: unknown color {color.${key}}`);
+      return `var(--${key})`;
+    }
+    if (refGroups.has(group)) return `var(--${group}-${key})`;
+    throw new Error(`${path}: unknown reference {${group}.${key}}`);
+  });
+}
 
 function springCurve({ stiffness, damping, mass }) {
   const dt = 1 / 600;
   let x = 0;
   let v = 0;
   let t = 0;
-  const samples = [];
   let settledFor = 0;
+  const samples = [];
   while (t < 3) {
-    const force = -stiffness * (x - 1) - damping * v;
-    v += (force / mass) * dt;
+    v += ((-stiffness * (x - 1) - damping * v) / mass) * dt;
     x += v * dt;
     t += dt;
-    samples.push([t, x]);
+    samples.push(x);
     settledFor = Math.abs(x - 1) < 0.0015 && Math.abs(v) < 0.02 ? settledFor + dt : 0;
     if (settledFor > 0.05) break;
   }
-  const total = t;
-  const points = [];
   const step = Math.max(1, Math.floor(samples.length / 48));
-  for (let i = 0; i < samples.length; i += step) points.push(samples[i][1]);
+  const points = samples.filter((_, i) => i % step === 0);
   points[points.length - 1] = 1;
-  const linear = `linear(0, ${points.map((p) => +p.toFixed(4)).join(", ")})`;
-  return { linear, duration: Math.round(total * 1000) };
+  const overshoot = Math.max(...samples) - 1;
+  return { linear: `linear(0, ${points.map((p) => +p.toFixed(4)).join(", ")})`, duration: Math.round(t * 1000), overshoot: +Math.max(0, overshoot).toFixed(3) };
 }
 
-const springs = Object.fromEntries(
-  Object.entries(motion.spring).map(([name, params]) => [name, { ...params, ...springCurve(params) }]),
-);
-
-const lines = [];
-const block = (selector, entries) => {
-  lines.push(`${selector} {`);
-  for (const [k, v] of entries) lines.push(`  --${k}: ${v};`);
-  lines.push("}", "");
-};
-
-const shadows = [
-  ["shadow-xs", "0 1px 1px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.6))"],
-  ["shadow-sm", "0 1px 2px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.7)), 0 2px 6px -2px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.5))"],
-  ["shadow-md", "0 2px 4px -1px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.5)), 0 8px 20px -4px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.8))"],
-  ["shadow-lg", "0 4px 8px -2px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.5)), 0 20px 44px -10px hsl(var(--shadow-color) / var(--shadow-strength))"],
-  ["shadow-xl", "0 8px 16px -4px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 0.5)), 0 36px 80px -16px hsl(var(--shadow-color) / calc(var(--shadow-strength) * 1.25))"],
-  ["shadow-inset", "inset 0 1px 0 var(--highlight-inset)"],
-  ["ring-focus", "0 0 0 1px var(--border-focus), 0 0 0 4px var(--focus-ring)"],
-];
+const springs = Object.fromEntries(Object.entries(motion.spring).map(([name, params]) => [name, { ...params, ...springCurve(params) }]));
 
 const staticEntries = [];
-for (const [hue, steps] of Object.entries(primitive))
-  for (const [step, hex] of Object.entries(steps)) staticEntries.push([`${hue}-${step}`, hex]);
-staticEntries.push(["font-sans", font.family.sans]);
-for (const [k, v] of Object.entries(font.weight)) staticEntries.push([`weight-${k}`, v]);
-for (const [k, v] of Object.entries(font.features)) staticEntries.push([`features-${k}`, v]);
+const push = (k, v) => staticEntries.push([k, v]);
+for (const [hue, steps] of Object.entries(primitive)) for (const [step, hex] of Object.entries(steps)) push(`${hue}-${step}`, hex);
+push("font-sans", font.family.sans);
+for (const [k, v] of Object.entries(font.weight)) push(`weight-${k}`, v);
+for (const [k, v] of Object.entries(font.features)) push(`features-${k}`, v);
 for (const [name, t] of Object.entries(text)) {
-  staticEntries.push([`text-${name}-size`, t.size], [`text-${name}-line`, t.line], [`text-${name}-tracking`, t.tracking], [`text-${name}-weight`, t.weight]);
+  push(`text-${name}-size`, t.size);
+  push(`text-${name}-line`, t.line);
+  push(`text-${name}-tracking`, t.tracking);
+  push(`text-${name}-weight`, t.weight);
 }
-for (const [k, v] of Object.entries(space)) staticEntries.push([`space-${k}`, v]);
-for (const [k, v] of Object.entries(radius)) staticEntries.push([`radius-${k}`, v]);
-for (const [k, v] of Object.entries(size)) staticEntries.push([`size-${k}`, v]);
-for (const [k, v] of Object.entries(tokens["border-width"])) staticEntries.push([`border-${k}`, v]);
-for (const [k, v] of Object.entries(blur)) staticEntries.push([`blur-${k}`, v]);
-for (const [k, v] of Object.entries(z)) staticEntries.push([`z-${k}`, v]);
-for (const [k, v] of Object.entries(motion.duration)) staticEntries.push([`duration-${k}`, v]);
-for (const [k, v] of Object.entries(motion.ease)) staticEntries.push([`ease-${k}`, v]);
-for (const [k, s] of Object.entries(springs)) staticEntries.push([`spring-${k}`, s.linear], [`spring-${k}-duration`, `${s.duration}ms`]);
-for (const [k, v] of Object.entries(motion.stagger)) staticEntries.push([`stagger-${k}`, v]);
-staticEntries.push(...shadows);
+for (const [k, v] of Object.entries(space)) push(`space-${k}`, v);
+for (const [k, v] of Object.entries(radius)) push(`radius-${k}`, v);
+for (const [k, v] of Object.entries(size)) push(`size-${k}`, v);
+for (const [k, v] of Object.entries(tokens["border-width"])) push(`border-width-${k}`, v);
+for (const [k, v] of Object.entries(opacity)) push(`opacity-${k}`, v);
+for (const [k, v] of Object.entries(blur)) push(`blur-${k}`, v);
+for (const [k, v] of Object.entries(z)) push(`z-${k}`, v);
+for (const [k, v] of Object.entries(layout)) push(`layout-${k}`, v);
+for (const [k, v] of Object.entries(motion.duration)) push(`duration-${k}`, v);
+for (const [k, v] of Object.entries(motion.ease)) push(`ease-${k}`, v);
+for (const [k, s] of Object.entries(springs)) {
+  push(`spring-${k}`, s.linear);
+  push(`spring-${k}-duration`, `${s.duration}ms`);
+}
+for (const [k, v] of Object.entries(motion.stagger)) push(`stagger-${k}`, v);
 
-const themeEntries = (name) => Object.entries(theme[name]).map(([k, v]) => [k, resolveRef(v)]);
+const componentEntries = [];
+const componentResolved = {};
+for (const [comp, values] of Object.entries(component)) {
+  componentResolved[comp] = {};
+  for (const [k, v] of Object.entries(values)) {
+    const css = resolveRef(v, `component.${comp}.${k}`);
+    componentEntries.push([`${comp}-${k}`, css]);
+    componentResolved[comp][k] = { value: css, source: v };
+  }
+}
 
-lines.push("/* Generated by scripts/build-tokens.mjs from tokens/tokens.json. Do not edit by hand. */", "");
+const themeEntries = (name) => Object.entries(theme[name]).map(([k, v]) => [k, resolveRef(v, `theme.${name}.${k}`)]);
+
+const lines = ["/* Generated by scripts/build-tokens.mjs from tokens/tokens.json. Do not edit by hand. */", ""];
+const block = (selector, entries, indent = "") => {
+  lines.push(`${indent}${selector} {`);
+  for (const [k, v] of entries) lines.push(k === "color-scheme" ? `${indent}  color-scheme: ${v};` : `${indent}  --${k}: ${v};`);
+  lines.push(`${indent}}`, "");
+};
+
 lines.push(
   "@font-face {",
   '  font-family: "Matter";',
@@ -96,48 +108,48 @@ lines.push(
   "",
 );
 block(":root", staticEntries);
+block(":root", componentEntries);
 block(':root,\n[data-theme="dark"]', [["color-scheme", "dark"], ...themeEntries("dark")]);
 block('[data-theme="light"]', [["color-scheme", "light"], ...themeEntries("light")]);
 lines.push("@media (prefers-color-scheme: light) {");
-block('  :root:not([data-theme])', [["color-scheme", "light"], ...themeEntries("light")]);
-lines.push("}", "");
-lines.push("@media (prefers-reduced-motion: reduce) {");
+block(":root:not([data-theme])", [["color-scheme", "light"], ...themeEntries("light")], "  ");
+lines.push("}", "", "@media (prefers-reduced-motion: reduce) {");
 block(
-  "  :root",
+  ":root",
   [
     ...Object.keys(motion.duration).map((k) => [`duration-${k}`, "1ms"]),
     ...Object.keys(springs).flatMap((k) => [[`spring-${k}`, "linear"], [`spring-${k}-duration`, "1ms"]]),
     ...Object.keys(motion.stagger).map((k) => [`stagger-${k}`, "0ms"]),
   ],
+  "  ",
 );
 lines.push("}", "");
 
-const css = lines
-  .join("\n")
-  .replace(/^(\s*)--color-scheme: (\w+);/gm, "$1color-scheme: $2;");
-
 mkdirSync(resolve(root, "src/css"), { recursive: true });
-writeFileSync(resolve(root, "src/css/tokens.css"), css);
+writeFileSync(resolve(root, "src/css/tokens.css"), lines.join("\n"));
 
 const js = {
   primitive,
   theme: { dark: Object.fromEntries(themeEntries("dark")), light: Object.fromEntries(themeEntries("light")) },
+  themeSource: theme,
   font,
   text,
   space,
   radius,
   size,
+  borderWidth: tokens["border-width"],
+  opacity,
   blur,
   z,
+  layout,
+  elevation,
   motion: { ...motion, spring: springs },
+  component: componentResolved,
 };
-writeFileSync(
-  resolve(root, "src/js/tokens.js"),
-  `// Generated by scripts/build-tokens.mjs. Do not edit by hand.\nexport const tokens = ${JSON.stringify(js, null, 2)};\nexport default tokens;\n`,
-);
+writeFileSync(resolve(root, "src/js/tokens.js"), `// Generated by scripts/build-tokens.mjs. Do not edit by hand.\nexport const tokens = ${JSON.stringify(js, null, 2)};\nexport default tokens;\n`);
 
 console.log(
-  `tokens: ${staticEntries.length} static, ${Object.keys(theme.dark).length} per theme, springs ${Object.entries(springs)
+  `tokens: ${staticEntries.length} foundation, ${componentEntries.length} component, ${Object.keys(theme.dark).length} per theme · springs ${Object.entries(springs)
     .map(([k, s]) => `${k}=${s.duration}ms`)
     .join(" ")}`,
 );
