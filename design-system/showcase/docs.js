@@ -335,6 +335,8 @@ function componentPage(c) {
 function placePins(stageEl, parts) {
   const stage = stageEl.getBoundingClientRect();
   const placed = [];
+  const leaves = [...stageEl.querySelectorAll("*")].filter((n) => !n.children.length || n.matches("svg, input, textarea") || [...n.childNodes].some((t) => t.nodeType === 3 && t.textContent.trim())).map((n) => n.getBoundingClientRect()).filter((b) => b.width && b.height).map((b) => [b.left - stage.left, b.top - stage.top, b.right - stage.left, b.bottom - stage.top]);
+  const busy = (x, y) => leaves.some(([l, t, r, b]) => x + 11 > l && x - 11 < r && y + 11 > t && y - 11 < b) || placed.some(([px, py]) => Math.abs(px - x) < 22 && Math.abs(py - y) < 22);
   parts.forEach(([sel], i) => {
     let el;
     try {
@@ -344,9 +346,12 @@ function placePins(stageEl, parts) {
     }
     if (!el) return;
     const r = el.getBoundingClientRect();
-    let x = r.left - stage.left;
-    let y = r.top - stage.top;
-    while (placed.some(([px, py]) => Math.abs(px - x) < 22 && Math.abs(py - y) < 22)) x += 24;
+    // Float above the part, centred, so a pin never covers the component itself.
+    // Float above the part, centred, never over visible content or another pin.
+    const cx = r.left - stage.left + r.width / 2;
+    const cy = r.top - stage.top - 14;
+    let x = cx, y = cy;
+    search: for (let dy = 0; dy < 160; dy += 8) for (const dx of [0, 24, -24, 48, -48, 72, -72]) if (!busy(cx + dx, cy - dy)) { x = cx + dx; y = cy - dy; break search; }
     placed.push([x, y]);
     stageEl.insertAdjacentHTML("beforeend", `<span class="ds-pin" style="left:${x}px; top:${y}px; animation-delay:${i * 40}ms">${i + 1}</span><span class="ds-pin-box" data-box="${i}" style="left:${r.left - stage.left - 3}px; top:${r.top - stage.top - 3}px; width:${r.width + 6}px; height:${r.height + 6}px"></span>`);
   });
