@@ -84,6 +84,29 @@ impl TextMeasurer for GpuiText {
     }
 }
 
+/// The design's own family when it is loaded, else Matter. Only the first family of a stack counts.
+fn family(want: Option<&str>, window: &Window) -> SharedString {
+    thread_local! {
+        static LOADED: std::cell::RefCell<Option<std::collections::HashSet<String>>> = const { std::cell::RefCell::new(None) };
+    }
+    let Some(first) = want
+        .and_then(|f| f.split(',').next())
+        .map(|f| f.trim().trim_matches(['"', '\'']).to_string())
+    else {
+        return SANS.into();
+    };
+    LOADED.with(|l| {
+        let mut l = l.borrow_mut();
+        let names =
+            l.get_or_insert_with(|| window.text_system().all_font_names().into_iter().collect());
+        if names.contains(&first) {
+            first.into()
+        } else {
+            SANS.into()
+        }
+    })
+}
+
 pub fn hsla(c: omarki_core::Color) -> Hsla {
     Rgba {
         r: c.r as f32 / 255.0,
@@ -332,7 +355,7 @@ fn paint_box(
                     } else {
                         FontStyle::Normal
                     },
-                    ..font(SANS)
+                    ..font(family(r.family.as_deref(), window))
                 },
                 color: fade(hsla(r.color)),
                 background_color: None,

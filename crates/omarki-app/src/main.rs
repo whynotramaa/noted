@@ -22,7 +22,11 @@ fn sample() -> (Doc, NodeId, String) {
 fn open(path: &str) -> Option<(Doc, NodeId, String)> {
     let (_, editor) = omarki_store::FileStore::open(std::path::Path::new(path)).ok()?;
     let doc = editor.doc;
-    let page = *doc.pages().first()?;
+    let page = doc
+        .pages()
+        .into_iter()
+        .find(|p| !doc.children(Some(*p)).is_empty())
+        .or_else(|| doc.pages().first().copied())?;
     let name = std::path::Path::new(path)
         .file_stem()?
         .to_string_lossy()
@@ -42,7 +46,15 @@ fn main() {
             let fonts = ds::fonts::load(cx);
             log::info!("loaded {fonts} font files");
             studio::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            // OMARKI_WINDOW=2200x1400 sizes the window, for screenshots at 100% zoom.
+            let (w, h) = std::env::var("OMARKI_WINDOW")
+                .ok()
+                .and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                })
+                .unwrap_or((1440., 900.));
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

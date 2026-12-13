@@ -36,6 +36,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomFit,
+        ZoomReset,
         ToggleTheme,
         ToolSelect,
         ToolFrame,
@@ -55,6 +56,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", ZoomIn, Some("Studio")),
         KeyBinding::new("ctrl--", ZoomOut, Some("Studio")),
         KeyBinding::new("shift-1", ZoomFit, Some("Studio")),
+        KeyBinding::new("ctrl-0", ZoomReset, Some("Studio")),
         KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("Studio")),
         KeyBinding::new("v", ToolSelect, Some("Studio")),
         KeyBinding::new("f", ToolFrame, Some("Studio")),
@@ -387,6 +389,14 @@ impl Studio {
 
     fn zoom_fit(&mut self, _: &ZoomFit, _: &mut Window, cx: &mut Context<Self>) {
         self.fit();
+        cx.notify();
+    }
+
+    /// Actual size: 100%, the page's top-left corner one canvas margin in.
+    fn zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        let m = self.th.comp_px("canvas", "margin");
+        self.zoom = 1.0;
+        self.pan = point(m, m);
         cx.notify();
     }
 
@@ -1493,6 +1503,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_fit))
+            .on_action(cx.listener(Self::zoom_reset))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(|s, _: &ToolSelect, _, cx| s.set_tool(Tool::Select, cx)))
             .on_action(cx.listener(|s, _: &ToolFrame, _, cx| s.set_tool(Tool::Frame, cx)))
