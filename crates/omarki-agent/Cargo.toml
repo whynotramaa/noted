@@ -1,0 +1,20 @@
+[package]
+name = "omarki-agent"
+description = "MCP server: the agent gateway onto the editor, library, rules and memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omarki-core.workspace = true
+omarki-layout.workspace = true
+omarki-html.workspace = true
+omarki-rules.workspace = true
+omarki-memory.workspace = true
+omarki-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

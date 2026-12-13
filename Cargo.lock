@@ -447,6 +447,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "omarki-agent"
+version = "0.1.0"
+dependencies = [
+ "omarki-core",
+ "omarki-html",
+ "omarki-layout",
+ "omarki-memory",
+ "omarki-rules",
+ "omarki-store",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "omarki-core"
 version = "0.1.0"
 dependencies = [
