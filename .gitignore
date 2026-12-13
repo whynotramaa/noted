@@ -1,3 +1,10 @@
 target/
 *.omarki
 *.omarki-journal
+node_modules/
+.DS_Store
+
+# Matter is a licensed Displaay font. This repo is public, so the font files stay local.
+design-system/src/fonts/*.woff2
+design-system/src/fonts/*.ttf
+design-system/src/fonts/*.otf
