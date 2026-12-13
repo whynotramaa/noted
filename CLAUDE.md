@@ -4,6 +4,8 @@ Native design studio. This repo holds the headless engine: document model, layou
 
 ## Hard rules
 
+- **Desktop only.** No iOS or Android apps and no SwiftUI, Jetpack Compose or Flutter exporters. Responsive web breakpoints in designs are fine.
+
 - **Avatars:** always Inkfolk avatars (https://ink-folk.vercel.app/docs), style `folk` or `ink`, seeded by the user or agent ID. Never initials, in any UI, export, mock or fallback. A missing avatar renders the Inkfolk avatar for the ID, not letters.
 - **Icons:** always Rune Icons (https://www.runeicons.com/). No other icon set, no hand-drawn substitutes.
 - **Typed CSS:** every style field is exactly one CSS property, named as in CSS. Values are CSS strings; token references are written `{collection.name}`. Don't add a field that maps to more than one property (that is an editor gesture, not a style).
