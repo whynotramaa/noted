@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::Serialize;
@@ -9,33 +10,34 @@ use crate::node::{NodeKind, Override, Role, TextRun};
 use crate::style::Style;
 
 /// A node with instances and repeaters expanded. `key` is unique in the tree; `source` is the doc node it came from.
+/// Fields borrow from the doc and are only copied where an instance override actually changes them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct RNode {
+pub struct RNode<'d> {
     pub key: String,
     pub source: NodeId,
-    pub name: String,
-    pub kind: NodeKind,
-    pub style: Style,
-    pub modes: BTreeMap<String, Style>,
+    pub name: Cow<'d, str>,
+    pub kind: Cow<'d, NodeKind>,
+    pub style: Cow<'d, Style>,
+    pub modes: Cow<'d, BTreeMap<String, Style>>,
     pub role: Option<Role>,
-    pub props: BTreeMap<String, serde_json::Value>,
+    pub props: Cow<'d, BTreeMap<String, serde_json::Value>>,
     pub component: Option<ComponentId>,
-    pub children: Vec<RNode>,
+    pub children: Vec<RNode<'d>>,
 }
 
-impl RNode {
-    /// Base style with the given modes layered on, in order.
-    pub fn effective_style(&self, modes: &[String]) -> Style {
-        let mut s = self.style.clone();
+impl<'d> RNode<'d> {
+    /// Base style with the given modes layered on, in order. Borrows when no mode applies.
+    pub fn effective_style(&self, modes: &[String]) -> Cow<'_, Style> {
+        let mut s = Cow::Borrowed(&*self.style);
         for m in modes {
             if let Some(o) = self.modes.get(m) {
-                s.merge(o);
+                s.to_mut().merge(o);
             }
         }
         s
     }
 
-    pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a RNode)) {
+    pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a RNode<'d>)) {
         f(self);
         for c in &self.children {
             c.walk(f);
@@ -62,7 +64,7 @@ impl<'a> Resolver<'a> {
         Resolver { doc, max_depth: 24 }
     }
 
-    pub fn resolve(&self, id: NodeId) -> Option<RNode> {
+    pub fn resolve(&self, id: NodeId) -> Option<RNode<'a>> {
         self.node(id, &id.to_string(), &Patch::default(), &mut Vec::new())
     }
 
@@ -72,7 +74,7 @@ impl<'a> Resolver<'a> {
         key: &str,
         patch: &Patch,
         stack: &mut Vec<ComponentId>,
-    ) -> Option<RNode> {
+    ) -> Option<RNode<'a>> {
         let n = self.doc.node(id)?;
         let ov = patch.overrides.get(&id);
         if ov.and_then(|o| o.hidden) == Some(true) {
@@ -90,18 +92,27 @@ impl<'a> Resolver<'a> {
             } => {
                 let mut r = self.instance(*component, variant, props, overrides, key, stack)?;
                 r.source = id;
-                r.name = n.name.clone();
-                r.style.merge(&n.style);
-                for (m, s) in &n.modes {
-                    r.modes.entry(m.clone()).or_default().merge(s);
+                r.name = Cow::Borrowed(&n.name);
+                if !n.style.is_empty() {
+                    r.style.to_mut().merge(&n.style);
                 }
-                if let Some(o) = ov {
-                    r.style.merge(&o.style);
+                if !n.modes.is_empty() {
+                    let modes = r.modes.to_mut();
+                    for (m, s) in &n.modes {
+                        modes.entry(m.clone()).or_default().merge(s);
+                    }
+                }
+                if let Some(o) = ov
+                    && !o.style.is_empty()
+                {
+                    r.style.to_mut().merge(&o.style);
                 }
                 if n.role.is_some() {
                     r.role = n.role;
                 }
-                r.props.extend(n.props.clone());
+                if !n.props.is_empty() {
+                    r.props.to_mut().extend(n.props.clone());
+                }
                 Some(r)
             }
             NodeKind::Repeater {
@@ -131,22 +142,26 @@ impl<'a> Resolver<'a> {
                 Some(RNode {
                     key: key.to_string(),
                     source: id,
-                    name: n.name.clone(),
-                    kind: NodeKind::Frame,
-                    style: n.style.clone(),
-                    modes: n.modes.clone(),
+                    name: Cow::Borrowed(&n.name),
+                    kind: Cow::Owned(NodeKind::Frame),
+                    style: Cow::Borrowed(&n.style),
+                    modes: Cow::Borrowed(&n.modes),
                     role: n.role,
-                    props: n.props.clone(),
+                    props: Cow::Borrowed(&n.props),
                     component: None,
                     children,
                 })
             }
             kind => {
-                let mut style = n.style.clone();
-                let mut kind = kind.clone();
+                let mut style = Cow::Borrowed(&n.style);
+                let mut kind = Cow::Borrowed(kind);
                 if let Some(o) = ov {
-                    style.merge(&o.style);
-                    if let (Some(text), NodeKind::Text { runs }) = (&o.text, &mut kind) {
+                    if !o.style.is_empty() {
+                        style.to_mut().merge(&o.style);
+                    }
+                    if let (Some(text), NodeKind::Text { .. }) = (&o.text, &*kind)
+                        && let NodeKind::Text { runs } = kind.to_mut()
+                    {
                         *runs = text.clone();
                     }
                 }
@@ -166,12 +181,12 @@ impl<'a> Resolver<'a> {
                 Some(RNode {
                     key: key.to_string(),
                     source: id,
-                    name: n.name.clone(),
+                    name: Cow::Borrowed(&n.name),
                     kind,
                     style,
-                    modes: n.modes.clone(),
+                    modes: Cow::Borrowed(&n.modes),
                     role: n.role,
-                    props: n.props.clone(),
+                    props: Cow::Borrowed(&n.props),
                     component: None,
                     children,
                 })
@@ -187,7 +202,7 @@ impl<'a> Resolver<'a> {
         overrides: &[Override],
         key: &str,
         stack: &mut Vec<ComponentId>,
-    ) -> Option<RNode> {
+    ) -> Option<RNode<'a>> {
         if stack.contains(&component) {
             return None;
         }
@@ -227,8 +242,11 @@ impl<'a> Resolver<'a> {
         if let Some(r) = &mut r {
             r.key = key.to_string();
             r.component = Some(component);
-            for (k, v) in props {
-                r.props.insert(format!("prop.{k}"), v.clone());
+            if !props.is_empty() {
+                let p = r.props.to_mut();
+                for (k, v) in props {
+                    p.insert(format!("prop.{k}"), v.clone());
+                }
             }
         }
         r

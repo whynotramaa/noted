@@ -661,13 +661,13 @@ fn compare(
     let Some(n) = found.or_else(|| {
         by_id
             .values()
-            .find(|n| n.name == r.name && n.style == r.style)
+            .find(|n| n.name == *r.name && n.style == *r.style)
             .copied()
     }) else {
         diffs.push(format!("{}: missing after import", r.name));
         return;
     };
-    if n.style != r.style {
+    if n.style != *r.style {
         diffs.push(format!(
             "{}: style {:?} became {:?}",
             r.name,
@@ -675,7 +675,7 @@ fn compare(
             serde_json::to_string(&n.style).ok()
         ));
     }
-    if n.modes != r.modes {
+    if n.modes != *r.modes {
         diffs.push(format!("{}: modes differ", r.name));
     }
     if !is_root

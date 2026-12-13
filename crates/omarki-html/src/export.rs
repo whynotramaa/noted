@@ -152,7 +152,7 @@ impl Exporter<'_> {
         if !n.style.is_empty() {
             let _ = writeln!(self.base, ".{class} {{\n{}}}", self.decls(&n.style));
         }
-        for (mode, style) in &n.modes {
+        for (mode, style) in n.modes.iter() {
             if style.is_empty() {
                 continue;
             }
@@ -212,12 +212,12 @@ impl Exporter<'_> {
         self.rules(&class, n);
         let pad = "  ".repeat(depth);
         let attrs = self.attrs(n);
-        let tag = n.role.map(|r| r.tag()).unwrap_or(match &n.kind {
+        let tag = n.role.map(|r| r.tag()).unwrap_or(match &*n.kind {
             NodeKind::Text { .. } => "p",
             NodeKind::Image { .. } => "img",
             _ => "div",
         });
-        match (&n.kind, n.role) {
+        match (&*n.kind, n.role) {
             (_, Some(Role::Icon)) => {
                 let name = n
                     .props
@@ -344,7 +344,7 @@ pub fn to_html(doc: &Doc, root: NodeId, opts: &ExportOptions) -> Option<HtmlBund
             let _ = writeln!(css, "@media (max-width: {}px) {{\n{rules}}}", max);
         }
     }
-    let title = opts.title.clone().unwrap_or_else(|| r.name.clone());
+    let title = opts.title.clone().unwrap_or_else(|| r.name.to_string());
     let mut bundle = HtmlBundle {
         html: String::new(),
         css,

@@ -32,13 +32,13 @@ pub struct LibraryItem {
 }
 
 fn flatten(r: &RNode, parent: Option<NodeId>, order: String, out: &mut Vec<Node>) {
-    let mut n = Node::new(r.kind.clone(), r.name.clone());
+    let mut n = Node::new(r.kind.clone().into_owned(), r.name.to_string());
     n.parent = parent;
     n.order = order;
-    n.style = r.style.clone();
-    n.modes = r.modes.clone();
+    n.style = r.style.clone().into_owned();
+    n.modes = r.modes.clone().into_owned();
     n.role = r.role;
-    n.props = r.props.clone();
+    n.props = r.props.clone().into_owned();
     if let Some(c) = r.component {
         n.props
             .insert("library.component".into(), serde_json::json!(c.to_string()));

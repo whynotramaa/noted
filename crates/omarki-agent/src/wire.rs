@@ -66,13 +66,22 @@ impl Handles {
     /// Replaces every full id with its handle, in values, keys and running text.
     pub fn shorten(&mut self, v: &mut J) {
         match v {
-            J::String(s) => *s = self.shorten_text(s),
+            J::String(s) => {
+                if s.len() >= 26 {
+                    *s = self.shorten_text(s);
+                }
+            }
             J::Array(items) => items.iter_mut().for_each(|i| self.shorten(i)),
             J::Object(map) => {
-                let old = std::mem::take(map);
-                for (k, mut val) in old {
-                    self.shorten(&mut val);
-                    map.insert(self.shorten_text(&k), val);
+                for val in map.values_mut() {
+                    self.shorten(val);
+                }
+                // Keys are almost never ids, so only rebuild the map when one is.
+                if map.keys().any(|k| k.len() >= 26) {
+                    let old = std::mem::take(map);
+                    for (k, val) in old {
+                        map.insert(self.shorten_text(&k), val);
+                    }
                 }
             }
             J::Number(n) => {

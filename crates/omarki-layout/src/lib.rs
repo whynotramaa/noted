@@ -346,7 +346,7 @@ fn build(
 ) -> taffy::NodeId {
     let style = n.effective_style(&cx.modes);
     let mut ts = to_taffy(&style, &n.kind, cx);
-    if matches!(n.kind, NodeKind::Page) {
+    if matches!(*n.kind, NodeKind::Page) {
         ts.display = if style.display.is_some() {
             ts.display
         } else {
@@ -366,7 +366,7 @@ fn build(
         next.line_height = Some(m);
     }
     let index = flat.len();
-    flat.push((n.key.clone(), n.source, n.name.clone()));
+    flat.push((n.key.clone(), n.source, n.name.to_string()));
     let id = if let Some(tc) = text_ctx(n, &style, &next, cx) {
         tree.new_leaf_with_context(ts, tc).expect("taffy leaf")
     } else {
