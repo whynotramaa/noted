@@ -220,6 +220,9 @@ impl<T: CssValue> serde::Serialize for Value<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let text = self.to_css(&Braces);
         if let Value::Literal(_) = self {
+            if let Ok(n) = text.parse::<i64>() {
+                return s.serialize_i64(n);
+            }
             if let Ok(n) = text.parse::<f64>() {
                 if n.is_finite() && !text.ends_with('.') {
                     return s.serialize_f64(n);

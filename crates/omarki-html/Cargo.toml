@@ -1,0 +1,15 @@
+[package]
+name = "omarki-html"
+description = "Tree to HTML/CSS/React and HTML/CSS back to tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omarki-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+scraper.workspace = true
+
+[lints]
+workspace = true
