@@ -1,0 +1,19 @@
+[package]
+name = "omarki-store"
+description = ".omarki files (SQLite: snapshot, op log, assets) and the workspace library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omarki-core.workspace = true
+omarki-rules.workspace = true
+omarki-memory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+blake3.workspace = true
+
+[lints]
+workspace = true
