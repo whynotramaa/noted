@@ -6,7 +6,7 @@ use taffy::prelude::*;
 
 pub mod text;
 
-pub use text::{ApproxText, TextMeasurer};
+pub use text::{ApproxText, TextMeasurer, Wrapped, wrap};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LayoutBox {
@@ -533,7 +533,14 @@ fn layout_inner(
         let (ox, oy) = stack.last().map(|(_, x, y)| (*x, *y)).unwrap_or((0.0, 0.0));
         let (x, y) = (ox + l.location.x, oy + l.location.y);
         stack.push((*depth, x, y));
-        let (key, source, name, paint) = std::mem::take(&mut flat[*idx]);
+        let (key, source, name, mut paint) = std::mem::take(&mut flat[*idx]);
+        if let (Some(p), Some(tc)) = (paint.as_deref_mut(), tree.get_node_context(*tid))
+            && let Some(t) = p.text.as_mut()
+        {
+            let inner =
+                l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
+            t.lines = measurer.breaks(&tc.text, tc.font_size, tc.weight, tc.letter_spacing, inner);
+        }
         boxes[*idx] = Some(LayoutBox {
             key,
             source,

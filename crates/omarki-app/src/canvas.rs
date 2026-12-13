@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Font, FontStyle, FontWeight, Hsla, Pixels,
     Point, Rgba, SharedString, StrikethroughStyle, TextRun, TextSystem, UnderlineStyle, Window,
-    font, linear_color_stop, linear_gradient, point, px, quad, size,
+    WindowTextSystem, font, linear_color_stop, linear_gradient, point, px, quad, size,
 };
 use omarki_core::NodeId;
 use omarki_core::css::TextAlign;
@@ -19,19 +19,75 @@ use crate::ds::fonts::SANS;
 /// Measures text with the real Matter metrics, off the UI thread, so layout wraps where paint wraps.
 /// Widths are cached per (weight, size, char) for the life of the studio: the platform shaper is
 /// only asked once per glyph, however often layout runs.
+/// Measures with the same shaper the canvas paints with, kerning included, so wraps match
+/// Chrome's. Words are shaped whole and cached; lines are joined with the shaped space advance.
 pub struct GpuiText {
-    ts: Arc<TextSystem>,
+    inner: Mutex<Shaper>,
+}
+
+struct Shaper {
+    ts: WindowTextSystem,
     font: Font,
-    widths: Mutex<HashMap<(u16, u32, char), f32>>,
+    words: HashMap<(u16, u32, String), f32>,
+}
+
+impl Shaper {
+    fn word(&mut self, word: &str, size: f32, weight: u16) -> f32 {
+        if word.is_empty() {
+            return 0.0;
+        }
+        let key = (weight, size.to_bits(), word.to_string());
+        if let Some(w) = self.words.get(&key) {
+            return *w;
+        }
+        let run = TextRun {
+            len: word.len(),
+            font: Font {
+                weight: FontWeight(weight as f32),
+                ..self.font.clone()
+            },
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let w = f32::from(
+            self.ts
+                .layout_line(SharedString::from(word.to_string()), px(size), &[run], None)
+                .width,
+        );
+        self.words.insert(key, w);
+        w
+    }
+
+    fn wrap(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        spacing: f32,
+        max: Option<f32>,
+    ) -> omarki_layout::Wrapped {
+        let space = self.word(" ", size, weight) + spacing;
+        omarki_layout::wrap(text, max, space, &mut |w| {
+            self.word(w, size, weight) + spacing * w.chars().count() as f32
+        })
+    }
 }
 
 impl GpuiText {
     pub fn new(ts: Arc<TextSystem>) -> Self {
         GpuiText {
-            ts,
-            font: font(SANS),
-            widths: Mutex::new(HashMap::new()),
+            inner: Mutex::new(Shaper {
+                ts: WindowTextSystem::new(ts),
+                font: font(SANS),
+                words: HashMap::new(),
+            }),
         }
+    }
+
+    fn shaper(&self) -> std::sync::MutexGuard<'_, Shaper> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -45,42 +101,23 @@ impl TextMeasurer for GpuiText {
         letter_spacing: f32,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        let mut cache = self.widths.lock().unwrap_or_else(|e| e.into_inner());
-        let mut id = None;
-        let fs = px(font_size);
-        let mut w = |c: char| {
-            let key = (weight, font_size.to_bits(), c);
-            let base = *cache.entry(key).or_insert_with(|| {
-                let id = *id.get_or_insert_with(|| {
-                    self.ts.resolve_font(&Font {
-                        weight: FontWeight(weight as f32),
-                        ..self.font.clone()
-                    })
-                });
-                f32::from(self.ts.layout_width(id, fs, c))
-            });
-            base + letter_spacing
-        };
-        let space = w(' ');
-        let (mut widest, mut lines) = (0f32, 0usize);
-        for para in text.split('\n') {
-            let (mut line, mut n) = (0f32, 1usize);
-            for (i, word) in para.split(' ').enumerate() {
-                let ww: f32 = word.chars().map(&mut w).sum();
-                if i == 0 {
-                    line = ww;
-                } else if max_width.is_some_and(|m| line + space + ww > m + 0.01) {
-                    widest = widest.max(line);
-                    n += 1;
-                    line = ww;
-                } else {
-                    line += space + ww;
-                }
-            }
-            widest = widest.max(line);
-            lines += n;
-        }
-        (widest.ceil(), lines.max(1) as f32 * line_height)
+        let w = self
+            .shaper()
+            .wrap(text, font_size, weight, letter_spacing, max_width);
+        (w.widest.ceil(), w.lines.max(1) as f32 * line_height)
+    }
+
+    fn breaks(
+        &self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        letter_spacing: f32,
+        max_width: f32,
+    ) -> Vec<usize> {
+        self.shaper()
+            .wrap(text, font_size, weight, letter_spacing, Some(max_width))
+            .breaks
     }
 }
 
@@ -384,28 +421,56 @@ fn paint_box(
             TextAlign::Right | TextAlign::End => gpui::TextAlign::Right,
             _ => gpui::TextAlign::Left,
         };
-        let Ok(lines) = window.text_system().shape_text(
-            SharedString::from(text),
-            px(first.font_size * zoom),
-            &runs,
-            Some(rect.size.width + px(0.5)),
-            None,
-        ) else {
-            return;
-        };
+        let size = px(first.font_size * zoom);
+        let mut starts = vec![0];
+        starts.extend(
+            t.lines
+                .iter()
+                .copied()
+                .filter(|b| *b > 0 && *b <= text.len()),
+        );
+        starts.push(text.len() + 1);
         let mut y = rect.origin.y;
-        for line in lines {
-            let _ = line.paint(
-                point(rect.origin.x, y),
-                line_h,
-                align,
-                Some(rect),
-                window,
-                cx,
-            );
-            y += line_h * (line.wrap_boundaries().len() + 1) as f32;
+        for pair in starts.windows(2) {
+            let (a, b) = (pair[0], (pair[1] - 1).min(text.len()));
+            let line_text = text[a..b].trim_end_matches(['\n', ' ']);
+            let line_runs = slice_runs(&runs, a, a + line_text.len());
+            if !line_text.is_empty() {
+                let line = window.text_system().shape_line(
+                    SharedString::from(line_text.to_string()),
+                    size,
+                    &line_runs,
+                    None,
+                );
+                let _ = line.paint(
+                    point(rect.origin.x, y),
+                    line_h,
+                    align,
+                    Some(rect.size.width),
+                    window,
+                    cx,
+                );
+            }
+            y += line_h;
         }
     }
+}
+
+/// The runs covering bytes `a..b` of the joined text, cut to fit.
+fn slice_runs(runs: &[TextRun], a: usize, b: usize) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for r in runs {
+        let (s, e) = (at.max(a), (at + r.len).min(b));
+        if s < e {
+            out.push(TextRun {
+                len: e - s,
+                ..r.clone()
+            });
+        }
+        at += r.len;
+    }
+    out
 }
 
 fn selection(b: &LayoutBox, view: View, chrome: Chrome, window: &mut Window, cx: &mut App) {

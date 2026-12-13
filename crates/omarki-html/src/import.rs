@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use omarki_core::css::{CssValue, CssVars, Dim};
+use omarki_core::css::{CssValue, CssVars, Dim, Display};
 use omarki_core::tokens::{Collection, TokenType};
 use omarki_core::{
     Braces, Color, Doc, Node, NodeId, NodeKind, Op, RNode, Resolver, Role, Style, TextRun, Tokens,
@@ -40,10 +40,66 @@ const INLINE: &[&str] = &[
     "span", "b", "strong", "em", "i", "u", "s", "small", "code", "mark", "br", "sub", "sup",
 ];
 
-struct Sel {
+#[derive(Default)]
+struct Compound {
     tag: Option<String>,
     class: Option<String>,
     id: Option<String>,
+}
+
+impl Compound {
+    fn parse(s: &str) -> Option<(Compound, u32)> {
+        if s.is_empty() || s.contains(['[', '*', ':', '+', '~']) {
+            return None;
+        }
+        let mut c = Compound::default();
+        let mut spec = 0;
+        let first_special = s.find(['.', '#']).unwrap_or(s.len());
+        if first_special > 0 {
+            let tag = &s[..first_special];
+            if !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return None;
+            }
+            c.tag = Some(tag.to_ascii_lowercase());
+            spec += 1;
+        }
+        let mut rest = &s[first_special..];
+        while !rest.is_empty() {
+            let kind = rest.as_bytes()[0];
+            let body = &rest[1..];
+            let end = body.find(['.', '#']).unwrap_or(body.len());
+            let name = body[..end].to_string();
+            match kind {
+                b'.' if c.class.is_none() && !name.is_empty() => {
+                    c.class = Some(name);
+                    spec += 10;
+                }
+                b'#' if !name.is_empty() => {
+                    c.id = Some(name);
+                    spec += 100;
+                }
+                _ => return None,
+            }
+            rest = &body[end..];
+        }
+        Some((c, spec))
+    }
+
+    fn matches(&self, el: &ElementRef) -> bool {
+        let v = el.value();
+        self.tag.as_deref().is_none_or(|t| t == v.name())
+            && self
+                .class
+                .as_deref()
+                .is_none_or(|c| v.classes().any(|k| k == c))
+            && self.id.as_deref().is_none_or(|i| Some(i) == v.id())
+    }
+}
+
+/// A compound selector plus the ancestors it requires, nearest first. `true` marks `>`.
+struct Sel {
+    subject: Compound,
+    ancestors: Vec<(Compound, bool)>,
     mode: Option<String>,
     specificity: u32,
 }
@@ -57,13 +113,13 @@ fn parse_selector(raw: &str) -> Option<Sel> {
         mode = Some(format!("{}:{}", k, v.trim_matches(['"', '\''])));
         s = rest[close + 1..].trim();
     }
-    let (s, pseudo) = match s.find(':') {
-        Some(i) => (&s[..i], Some(&s[i + 1..])),
-        None => (s, None),
+    let spaced = s.replace('>', " > ");
+    let mut parts: Vec<&str> = spaced.split_whitespace().collect();
+    let last = parts.pop()?;
+    let (last, pseudo) = match last.find(':') {
+        Some(i) => (&last[..i], Some(&last[i + 1..])),
+        None => (last, None),
     };
-    if s.contains([' ', '>', '+', '~', '[', '*']) || s.is_empty() {
-        return None;
-    }
     if let Some(p) = pseudo {
         let state = match p {
             "hover" => "hover",
@@ -74,42 +130,55 @@ fn parse_selector(raw: &str) -> Option<Sel> {
         };
         mode = Some(format!("state:{state}"));
     }
-    let mut sel = Sel {
-        tag: None,
-        class: None,
-        id: None,
+    let (subject, mut specificity) = Compound::parse(last)?;
+    let mut ancestors = Vec::new();
+    let mut child = false;
+    for p in parts.into_iter().rev() {
+        if p == ">" {
+            if child {
+                return None;
+            }
+            child = true;
+            continue;
+        }
+        let (c, spec) = Compound::parse(p)?;
+        specificity += spec;
+        ancestors.push((c, child));
+        child = false;
+    }
+    if child {
+        return None;
+    }
+    Some(Sel {
+        subject,
+        ancestors,
         mode,
-        specificity: 0,
-    };
-    let mut rest = s;
-    let first_special = rest.find(['.', '#']).unwrap_or(rest.len());
-    if first_special > 0 {
-        let tag = &rest[..first_special];
-        if tag != "*" {
-            sel.tag = Some(tag.to_ascii_lowercase());
-            sel.specificity += 1;
+        specificity,
+    })
+}
+
+impl Sel {
+    fn matches(&self, el: &ElementRef) -> bool {
+        if !self.subject.matches(el) {
+            return false;
         }
-        rest = &rest[first_special..];
-    }
-    while !rest.is_empty() {
-        let kind = rest.as_bytes()[0];
-        let body = &rest[1..];
-        let end = body.find(['.', '#']).unwrap_or(body.len());
-        let name = body[..end].to_string();
-        match kind {
-            b'.' if sel.class.is_none() => {
-                sel.class = Some(name);
-                sel.specificity += 10;
+        let mut cur = *el;
+        for (want, direct) in &self.ancestors {
+            loop {
+                let Some(up) = cur.parent().and_then(ElementRef::wrap) else {
+                    return false;
+                };
+                cur = up;
+                if want.matches(&cur) {
+                    break;
+                }
+                if *direct {
+                    return false;
+                }
             }
-            b'#' => {
-                sel.id = Some(name);
-                sel.specificity += 100;
-            }
-            _ => return None,
         }
-        rest = &body[end..];
+        true
     }
-    Some(sel)
 }
 
 type Decls = Vec<(String, String)>;
@@ -170,20 +239,12 @@ impl Importer<'_> {
         }
     }
 
-    fn matches(sel: &Sel, tag: &str, classes: &[&str], id: Option<&str>) -> bool {
-        sel.tag.as_deref().is_none_or(|t| t == tag)
-            && sel.class.as_deref().is_none_or(|c| classes.contains(&c))
-            && sel.id.as_deref().is_none_or(|i| Some(i) == id)
-    }
-
     fn style_for(&mut self, el: &ElementRef) -> (Style, BTreeMap<String, Style>) {
         let tag = el.value().name();
-        let classes: Vec<&str> = el.value().classes().collect();
-        let id = el.value().id();
         let mut hits: Vec<(u32, usize, Option<String>, Decls)> = Vec::new();
         let mut bp_hits = Vec::new();
         for (sel, media, decls, idx) in &self.rules {
-            if Self::matches(sel, tag, &classes, id) {
+            if sel.matches(el) {
                 let mode = match (media, &sel.mode) {
                     (Some(w), _) => {
                         bp_hits.push(*w);
@@ -353,7 +414,11 @@ impl Importer<'_> {
                 ));
                 NodeKind::Frame
             }
-            _ if Self::is_text_only(el) && el.text().any(|t| !t.trim().is_empty()) => {
+            // Flex and grid containers blockify their children, so each stays its own item.
+            _ if !matches!(style.display, Some(Display::Flex | Display::Grid))
+                && Self::is_text_only(el)
+                && el.text().any(|t| !t.trim().is_empty()) =>
+            {
                 NodeKind::Text {
                     runs: self.runs(el),
                 }
@@ -704,5 +769,37 @@ fn compare(
     }
     for c in &r.children {
         compare(c, by_id, diffs, seen, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(sel: &str, html: &str, target: &str) -> bool {
+        let s = parse_selector(sel).expect(sel);
+        let doc = Html::parse_fragment(html);
+        let el = doc
+            .select(&Selector::parse(target).unwrap())
+            .next()
+            .unwrap();
+        s.matches(&el)
+    }
+
+    #[test]
+    fn descendant_and_child_selectors() {
+        let html = r#"<div class="card"><section><h3 id="t">x</h3></section></div>"#;
+        assert!(hit(".card h3", html, "#t"));
+        assert!(hit("div.card section > h3", html, "#t"));
+        assert!(!hit(".card > h3", html, "#t"));
+        assert!(!hit(".grid h3", html, "#t"));
+        assert_eq!(parse_selector(".card h3").unwrap().specificity, 11);
+        assert!(parse_selector(".a + .b").is_none());
+        assert!(parse_selector("> .b").is_none());
+        assert!(parse_selector(".a >").is_none());
+        assert_eq!(
+            parse_selector(".card .btn:hover").unwrap().mode.as_deref(),
+            Some("state:hover")
+        );
     }
 }

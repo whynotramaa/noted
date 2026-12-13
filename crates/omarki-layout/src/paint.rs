@@ -40,6 +40,9 @@ pub struct PaintText {
     pub line_height: f32,
     pub letter_spacing: f32,
     pub align: TextAlign,
+    /// Byte offsets where lines after the first start, as the layout pass broke them. Painters
+    /// follow these instead of wrapping again, so the canvas shows the lines layout measured.
+    pub lines: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -244,6 +247,7 @@ impl Resolve<'_> {
                 line_height,
                 letter_spacing,
                 align: base.align,
+                lines: Vec::new(),
             });
         }
         p

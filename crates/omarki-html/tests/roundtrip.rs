@@ -270,10 +270,12 @@ fn imports_hand_written_html_with_vars() {
         r.warnings
     );
     assert!(
-        r.warnings.iter().any(|w| w.contains(".card h2")),
+        !r.warnings.iter().any(|w| w.contains(".card h2")),
         "{:?}",
         r.warnings
     );
+    let margin = serde_json::to_value(&title.style).unwrap();
+    assert_eq!(margin["margin"], "0", "{margin}");
 
     let mut target = Doc::new("t");
     let op = r.into_op(&target, None, None);
