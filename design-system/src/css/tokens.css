@@ -455,6 +455,10 @@
   --canvas-selection-fg: var(--text-on-accent);
   --canvas-text-selection: var(--accent-soft);
   --canvas-marquee: var(--accent-wash);
+  --canvas-guide: #E4559A;
+  --canvas-guide-width: var(--border-width-thin);
+  --canvas-guide-tick: var(--space-1-5);
+  --canvas-snap-distance: 6px;
   --canvas-caret-width: var(--border-width-strong);
   --canvas-selection-width: var(--border-width-strong);
   --canvas-hover-width: var(--border-width-thin);

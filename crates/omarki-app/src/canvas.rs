@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Font, FontStyle, FontWeight, Hsla, Pixels,
     Point, Rgba, SharedString, StrikethroughStyle, TextRun, TextSystem, UnderlineStyle, Window,
-    WindowTextSystem, font, linear_color_stop, linear_gradient, point, px, quad, size,
+    WindowTextSystem, fill, font, linear_color_stop, linear_gradient, point, px, quad, size,
 };
 use omarki_core::NodeId;
 use omarki_core::css::TextAlign;
@@ -170,6 +170,10 @@ pub struct Chrome {
     pub select: Hsla,
     pub text_sel: Hsla,
     pub marquee: Hsla,
+    pub guide: Hsla,
+    pub guide_w: Pixels,
+    pub guide_tick: Pixels,
+    pub snap: Pixels,
     pub caret_w: Pixels,
     pub select_fg: Hsla,
     pub handle: Hsla,
@@ -195,6 +199,10 @@ impl Chrome {
             select: c("selection"),
             text_sel: c("text-selection"),
             marquee: c("marquee"),
+            guide: c("guide"),
+            guide_w: l("guide-width"),
+            guide_tick: l("guide-tick"),
+            snap: l("snap-distance"),
             caret_w: l("caret-width"),
             select_fg: c("selection-fg"),
             handle: c("handle-bg"),
@@ -280,10 +288,47 @@ pub struct Overlay {
     pub also: std::rc::Rc<[NodeId]>,
     /// A rubber band being dragged, corners in design units.
     pub marquee: Option<([f32; 2], [f32; 2])>,
+    /// Snapping guides for the resize in progress, in design units.
+    pub guides: std::rc::Rc<[crate::snap::Guide]>,
     pub hovered: Option<NodeId>,
     pub drop: Option<(NodeId, [f32; 4])>,
     /// Node being typed into, the caret's byte offset, and whether all of it is selected.
     pub caret: Option<(NodeId, usize, bool)>,
+}
+
+/// Snapping guides: hairlines through aligned edges and centres, and for equal sizes a bracket
+/// set off beside each box so it never hides the box's own edge.
+fn paint_guides(guides: &[crate::snap::Guide], view: View, chrome: Chrome, window: &mut Window) {
+    let w = chrome.guide_w;
+    let line = |window: &mut Window, a: Point<Pixels>, b: Point<Pixels>| {
+        let r = Bounds::from_corners(
+            point(a.x.min(b.x), a.y.min(b.y)),
+            point(
+                a.x.max(b.x).max(a.x.min(b.x) + w),
+                a.y.max(b.y).max(a.y.min(b.y) + w),
+            ),
+        );
+        window.paint_quad(fill(r, chrome.guide));
+    };
+    for g in guides {
+        let r = view.design_rect([g.a[0], g.a[1], 0.0, 0.0]).origin;
+        let s = view.design_rect([g.b[0], g.b[1], 0.0, 0.0]).origin;
+        if !g.size {
+            line(window, r, s);
+            continue;
+        }
+        let t = chrome.guide_tick;
+        let across = if r.y == s.y {
+            point(px(0.), t)
+        } else {
+            point(t, px(0.))
+        };
+        let (r, s) = (r - across, s - across);
+        line(window, r, s);
+        for p in [r, s] {
+            line(window, p - across * 0.5, p + across * 0.5);
+        }
+    }
 }
 
 pub fn paint(
@@ -299,6 +344,7 @@ pub fn paint(
         selected,
         also,
         marquee,
+        guides,
         hovered,
         drop,
         caret,
@@ -394,6 +440,7 @@ pub fn paint(
                 BorderStyle::Solid,
             ));
         }
+        paint_guides(&guides, view, chrome, window);
         for b in also.iter().filter_map(|s| layout.by_source(*s)) {
             window.paint_quad(quad(
                 view.rect(b),

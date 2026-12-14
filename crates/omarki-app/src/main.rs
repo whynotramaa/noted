@@ -2,6 +2,7 @@ mod canvas;
 mod ds;
 mod home;
 mod props;
+mod snap;
 mod studio;
 
 use gpui::{

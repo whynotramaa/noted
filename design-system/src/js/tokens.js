@@ -1454,6 +1454,22 @@ export const tokens = {
         "value": "var(--accent-wash)",
         "source": "{color.accent-wash}"
       },
+      "guide": {
+        "value": "#E4559A",
+        "source": "{pink.500}"
+      },
+      "guide-width": {
+        "value": "var(--border-width-thin)",
+        "source": "{border-width.thin}"
+      },
+      "guide-tick": {
+        "value": "var(--space-1-5)",
+        "source": "{space.1-5}"
+      },
+      "snap-distance": {
+        "value": "6px",
+        "source": "6px"
+      },
       "caret-width": {
         "value": "var(--border-width-strong)",
         "source": "{border-width.strong}"

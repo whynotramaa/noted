@@ -28,6 +28,7 @@ use crate::ds::motion::Motion;
 use crate::ds::tokens::{Mode, Theme};
 use crate::ds::ui::{self, TextStyled, Variant};
 use crate::props;
+use crate::snap;
 
 actions!(
     studio,
@@ -120,8 +121,13 @@ struct Resize {
     sx: f32,
     sy: f32,
     start: Point<Pixels>,
-    w0: f32,
-    h0: f32,
+    x: snap::Axis,
+    y: snap::Axis,
+    /// The parent's box when the drag started. On an axis where it has since changed size it
+    /// hugs this box, its edges ride along, and it stops being a target.
+    parent0: Option<[f32; 4]>,
+    /// Snapping is on unless Ctrl is held, as in other design tools.
+    snap: bool,
     txn: TxnId,
 }
 
@@ -140,6 +146,14 @@ struct Drag {
     start: Point<Pixels>,
     active: bool,
     target: Option<(NodeId, usize, [f32; 4])>,
+}
+
+#[derive(Default)]
+struct SnapTargets {
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    ws: Vec<f32>,
+    hs: Vec<f32>,
 }
 
 struct Row {
@@ -963,15 +977,44 @@ impl Studio {
     }
 
     fn resize_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(r) = &self.resize else { return };
-        let d = e.position - r.start;
-        let mut w = (r.w0 + r.sx * f32::from(d.x) / self.zoom).round().max(1.);
-        let mut h = (r.h0 + r.sy * f32::from(d.y) / self.zoom).round().max(1.);
-        if e.modifiers.shift && r.w0 > 0. && r.h0 > 0. {
-            let k = (w / r.w0).max(h / r.h0);
-            w = (r.w0 * k).round();
-            h = (r.h0 * k).round();
+        let targets = self.snap_targets();
+        let tol = f32::from(self.chrome.snap) / self.zoom;
+        let live = self
+            .resize
+            .as_ref()
+            .and_then(|r| self.layout.as_ref()?.by_source(r.node))
+            .map(|b| [b.x, b.y, b.w, b.h]);
+        let Some(r) = &mut self.resize else { return };
+        // Learn how this box grows in its parent from the last layout: which edge stays put.
+        if let Some(b) = live {
+            for (a, pos, size) in [(&mut r.x, b[0], b[2]), (&mut r.y, b[1], b[3])] {
+                if (size - a.size0).abs() > 1.0 {
+                    a.k = snap::anchor(-(pos - a.pos0) / (size - a.size0));
+                }
+            }
         }
+        r.snap = !e.modifiers.control;
+        let (w0, h0) = (r.x.size0, r.y.size0);
+        let d = e.position - r.start;
+        let mut w = (w0 + r.sx * f32::from(d.x) / self.zoom).max(1.);
+        let mut h = (h0 + r.sy * f32::from(d.y) / self.zoom).max(1.);
+        let snap_w = |w| snap::size(w, r.x, &targets.xs, &targets.ws, tol);
+        let snap_h = |h| snap::size(h, r.y, &targets.ys, &targets.hs, tol);
+        if e.modifiers.shift && w0 > 0. && h0 > 0. {
+            // Keep the aspect: snap whichever side leads, the other follows.
+            let k = (w / w0).max(h / h0);
+            if w / w0 >= h / h0 {
+                w = if r.snap { snap_w(w0 * k) } else { w0 * k };
+                h = h0 * w / w0;
+            } else {
+                h = if r.snap { snap_h(h0 * k) } else { h0 * k };
+                w = w0 * h / h0;
+            }
+        } else if r.snap {
+            w = snap_w(w);
+            h = snap_h(h);
+        }
+        let (w, h) = (w.round().max(1.), h.round().max(1.));
         let mut style = Style::default();
         let _ = style.apply_css("width", &format!("{w}px"), &Braces);
         let _ = style.apply_css("height", &format!("{h}px"), &Braces);
@@ -983,6 +1026,82 @@ impl Studio {
         if self.editor.apply(r.txn, op).is_ok() {
             self.changed(cx);
         }
+    }
+
+    /// What the resizing box can snap to: the parent's and siblings' edges and centres, and the
+    /// siblings' sizes. Boxes come from the start of the drag's layout, minus the box itself.
+    fn snap_targets(&self) -> SnapTargets {
+        let mut t = SnapTargets::default();
+        let (Some(r), Some(l)) = (&self.resize, &self.layout) else {
+            return t;
+        };
+        let fixed =
+            |b: [f32; 4], i: usize| r.parent0.is_none_or(|p| (p[i + 2] - b[i + 2]).abs() < 0.5);
+        for (b, sibling) in self.snap_boxes(r.node, l) {
+            if sibling || fixed(b, 0) {
+                t.xs.extend([b[0], b[0] + b[2] / 2.0, b[0] + b[2]]);
+            }
+            if sibling || fixed(b, 1) {
+                t.ys.extend([b[1], b[1] + b[3] / 2.0, b[1] + b[3]]);
+            }
+            if sibling {
+                t.ws.push(b[2]);
+                t.hs.push(b[3]);
+            }
+        }
+        t
+    }
+
+    /// The parent's box (`false`) and every sibling's (`true`), as `[x, y, w, h]`.
+    fn snap_boxes(&self, node: NodeId, l: &LayoutResult) -> Vec<([f32; 4], bool)> {
+        let doc = self.doc();
+        let Some(parent) = doc.node(node).and_then(|n| n.parent) else {
+            return Vec::new();
+        };
+        let rect = |id| l.by_source(id).map(|b| [b.x, b.y, b.w, b.h]);
+        rect(parent)
+            .map(|b| (b, false))
+            .into_iter()
+            .chain(
+                doc.children(Some(parent))
+                    .into_iter()
+                    .filter(|c| *c != node)
+                    .filter_map(|c| rect(c).map(|b| (b, true))),
+            )
+            .filter(|(b, _)| b[2] > 0.0 && b[3] > 0.0)
+            .collect()
+    }
+
+    /// Guides for the resize in progress, from the live layout, so they show where the box
+    /// really is, not where the snap predicted it would be.
+    fn snap_guides(&self) -> Rc<[snap::Guide]> {
+        let (Some(r), Some(l)) = (&self.resize, &self.layout) else {
+            return Rc::new([]);
+        };
+        let Some(b) = l.by_source(r.node).filter(|_| r.snap) else {
+            return Rc::new([]);
+        };
+        let eps = 0.5;
+        let n = [b.x, b.y, b.w, b.h];
+        let live = |a: snap::Axis, size: f32| {
+            if (size - a.size0).abs() < eps {
+                Vec::new()
+            } else {
+                snap::moving(a)
+            }
+        };
+        let (mx, my) = (live(r.x, b.w), live(r.y, b.h));
+        // A parent that grew with the box only hugs it; its edges would always "line up".
+        let boxes: Vec<_> = self
+            .snap_boxes(r.node, l)
+            .into_iter()
+            .filter(|(p, sibling)| {
+                *sibling
+                    || r.parent0
+                        .is_none_or(|p0| (p0[2] - p[2]).abs() < eps && (p0[3] - p[3]).abs() < eps)
+            })
+            .collect();
+        snap::guides(n, &boxes, [&mx, &my], eps).into()
     }
 
     fn text_start(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1141,15 +1260,28 @@ impl Studio {
             && let Some(id) = self.selected
             && let Some(b) = self.layout.as_ref().and_then(|l| l.by_source(id))
         {
-            let (w0, h0) = (b.w, b.h);
+            let axis = |pos0, size0| snap::Axis {
+                pos0,
+                size0,
+                k: 0.0,
+            };
+            let (x, y) = (axis(b.x, b.w), axis(b.y, b.h));
+            let parent0 = self
+                .doc()
+                .node(id)
+                .and_then(|n| n.parent)
+                .and_then(|p| self.layout.as_ref()?.by_source(p))
+                .map(|p| [p.x, p.y, p.w, p.h]);
             let txn = self.editor.begin(self.me.clone(), "Resize".to_string());
             self.resize = Some(Resize {
                 node: id,
                 sx,
                 sy,
                 start: e.position,
-                w0,
-                h0,
+                x,
+                y,
+                parent0,
+                snap: true,
                 txn,
             });
             return;
@@ -3016,6 +3148,7 @@ impl Render for Studio {
             selected: sel,
             also: self.also.as_slice().into(),
             marquee: self.marquee,
+            guides: self.snap_guides(),
             hovered: hov,
             drop: self
                 .drag
