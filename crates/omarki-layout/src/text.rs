@@ -1,10 +1,29 @@
+/// The face text is set in: the first family of a stack, weight and slant. Measurers that only
+/// know one face may ignore the family, but must not ignore it when they can shape it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face<'a> {
+    pub family: Option<&'a str>,
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl Face<'_> {
+    pub const fn regular(weight: u16) -> Face<'static> {
+        Face {
+            family: None,
+            weight,
+            italic: false,
+        }
+    }
+}
+
 /// Text measurement seam. The real implementation (shaping, fallback, browser-matching breaks) plugs in here.
 pub trait TextMeasurer {
     fn measure(
         &self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: Face<'_>,
         line_height: f32,
         letter_spacing: f32,
         max_width: Option<f32>,
@@ -22,7 +41,7 @@ pub trait TextMeasurer {
         &self,
         _text: &str,
         _font_size: f32,
-        _weight: u16,
+        _face: Face<'_>,
         _letter_spacing: f32,
         _max_width: f32,
     ) -> Vec<usize> {
@@ -95,7 +114,7 @@ impl TextMeasurer for ApproxText {
         &self,
         text: &str,
         font_size: f32,
-        _weight: u16,
+        _face: Face<'_>,
         line_height: f32,
         letter_spacing: f32,
         max_width: Option<f32>,
@@ -112,7 +131,7 @@ impl TextMeasurer for ApproxText {
         &self,
         text: &str,
         font_size: f32,
-        _weight: u16,
+        _face: Face<'_>,
         letter_spacing: f32,
         max_width: f32,
     ) -> Vec<usize> {
@@ -132,8 +151,8 @@ mod tests {
     fn breaks_agree_with_measure() {
         let m = ApproxText { advance_em: 0.5 };
         let text = "aaaa bbbb cccc\ndd";
-        let (_, h) = m.measure(text, 10.0, 400, 10.0, 0.0, Some(50.0));
-        let b = m.breaks(text, 10.0, 400, 0.0, 50.0);
+        let (_, h) = m.measure(text, 10.0, Face::regular(400), 10.0, 0.0, Some(50.0));
+        let b = m.breaks(text, 10.0, Face::regular(400), 0.0, 50.0);
         assert_eq!(b, vec![10, 15]);
         assert_eq!(h, (b.len() + 1) as f32 * 10.0);
         assert_eq!(&text[b[0]..b[1] - 1], "cccc");

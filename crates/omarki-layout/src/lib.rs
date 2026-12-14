@@ -6,7 +6,7 @@ use taffy::prelude::*;
 
 pub mod text;
 
-pub use text::{ApproxText, TextMeasurer, Wrapped, wrap};
+pub use text::{ApproxText, Face, TextMeasurer, Wrapped, wrap};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LayoutBox {
@@ -292,12 +292,45 @@ pub struct TextCtx {
     text: String,
     font_size: f32,
     weight: u16,
+    family: Option<String>,
+    italic: bool,
     line_height: f32,
     letter_spacing: f32,
 }
 
+impl TextCtx {
+    fn face(&self) -> Face<'_> {
+        Face {
+            family: self
+                .family
+                .as_deref()
+                .and_then(|f| f.split(',').next())
+                .map(|f| f.trim().trim_matches(['"', '\'']))
+                .filter(|f| !f.is_empty()),
+            weight: self.weight,
+            italic: self.italic,
+        }
+    }
+}
+
 fn text_ctx(n: &RNode, style: &Style, inherited: &Inherit, cx: &Ctx) -> Option<TextCtx> {
-    let text = n.kind.text()?;
+    let NodeKind::Text { runs } = &*n.kind else {
+        return None;
+    };
+    // Each run carries its own transform and may override family and slant; the face of the
+    // first run sets the face the paragraph is measured in, as the weight already does.
+    let r = paint::Resolve {
+        doc: cx.doc,
+        tmodes: &cx.tmodes,
+    };
+    let mut first: Option<paint::TextInherit> = None;
+    let mut text = String::new();
+    for run in runs {
+        let t = r.inherit(&run.style, &inherited.text);
+        text.push_str(&paint::transform(&run.text, t.transform));
+        first.get_or_insert(t);
+    }
+    let first = first.unwrap_or_else(|| inherited.text.clone());
     let font_size = style
         .font_size
         .as_ref()
@@ -343,6 +376,8 @@ fn text_ctx(n: &RNode, style: &Style, inherited: &Inherit, cx: &Ctx) -> Option<T
         text,
         font_size,
         weight,
+        family: first.family,
+        italic: first.italic,
         line_height,
         letter_spacing,
     })
@@ -390,19 +425,19 @@ fn build(
         next.weight = w.0;
     }
     let index = flat.len();
+    let r = paint::Resolve {
+        doc: cx.doc,
+        tmodes: &cx.tmodes,
+    };
+    // Family, slant and transform shape what layout measures, so they flow with or without paint.
+    next.text = r.inherit(&style, &inh.text);
     let tc = text_ctx(n, &style, &next, cx);
     let paint = cx.paint.then(|| {
-        let r = paint::Resolve {
-            doc: cx.doc,
-            tmodes: &cx.tmodes,
-        };
         let (fs, lh, ls) = tc
             .as_ref()
             .map(|t| (t.font_size, t.line_height, t.letter_spacing))
             .unwrap_or((next.font_size, next.font_size * 1.2, 0.0));
-        let p = r.paint(&n.kind, &style, &inh.text, fs, lh, ls);
-        next.text = r.inherit(&style, &inh.text);
-        Box::new(p)
+        Box::new(r.paint(&n.kind, &style, &inh.text, fs, lh, ls))
     });
     flat.push((n.key.clone(), n.source, n.name.to_string(), paint));
     let id = if let Some(tc) = tc {
@@ -507,7 +542,7 @@ fn layout_inner(
                     let (w, h) = measurer.measure(
                         &tc.text,
                         tc.font_size,
-                        tc.weight,
+                        tc.face(),
                         tc.line_height,
                         tc.letter_spacing,
                         max_w,
@@ -540,7 +575,7 @@ fn layout_inner(
         {
             let inner =
                 l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
-            t.lines = measurer.breaks(&tc.text, tc.font_size, tc.weight, tc.letter_spacing, inner);
+            t.lines = measurer.breaks(&tc.text, tc.font_size, tc.face(), tc.letter_spacing, inner);
         }
         boxes[*idx] = Some(LayoutBox {
             key,

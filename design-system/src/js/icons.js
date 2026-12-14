@@ -71,6 +71,7 @@ export const ICON_NAMES = {
   "arrow-down": ["arrows-arrow-down", null],
   "arrow-up": ["arrows-arrow-up", null],
   "arrow-up-down": ["arrows-arrow-up-down", null],
+  swap: ["arrows-arrow-left-right", null],
   more: ["layouts-grip-horizontal", "glass-circle-dots-center-1-2"],
   grip: ["layouts-grip-vertical", null],
   grid: ["layouts-grid-2x2", null],

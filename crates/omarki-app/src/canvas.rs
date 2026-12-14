@@ -12,40 +12,73 @@ use gpui::{
 use omarki_core::NodeId;
 use omarki_core::css::TextAlign;
 use omarki_layout::paint::{Fill, Paint};
-use omarki_layout::{LayoutBox, LayoutResult, TextMeasurer};
+use omarki_layout::{Face, LayoutBox, LayoutResult, TextMeasurer};
 
 use crate::ds::fonts::SANS;
 
-/// Measures text with the real Matter metrics, off the UI thread, so layout wraps where paint wraps.
-/// Widths are cached per (weight, size, char) for the life of the studio: the platform shaper is
-/// only asked once per glyph, however often layout runs.
-/// Measures with the same shaper the canvas paints with, kerning included, so wraps match
-/// Chrome's. Words are shaped whole and cached; lines are joined with the shaped space advance.
+/// Measures with the same shaper and the same face the canvas paints with, kerning included, so
+/// wraps match Chrome's. Runs off the UI thread. Words are shaped whole and cached per face and
+/// size for the life of the studio; lines are joined with the shaped space advance.
 pub struct GpuiText {
     inner: Mutex<Shaper>,
 }
 
 struct Shaper {
+    sys: Arc<TextSystem>,
     ts: WindowTextSystem,
     font: Font,
-    words: HashMap<(u16, u32, String), f32>,
+    /// Families the platform can shape, read on first need. A design's family outside it
+    /// measures in Matter, which is also what the canvas paints it in.
+    names: Option<std::collections::HashSet<String>>,
+    words: HashMap<(SharedString, u16, bool, u32, String), f32>,
 }
 
 impl Shaper {
-    fn word(&mut self, word: &str, size: f32, weight: u16) -> f32 {
+    /// The face the canvas will paint: the design's family when loaded, else Matter.
+    fn font(&mut self, face: Face<'_>) -> Font {
+        let family = match face.family {
+            Some(f) => {
+                let sys = &self.sys;
+                let names = self
+                    .names
+                    .get_or_insert_with(|| sys.all_font_names().into_iter().collect());
+                if names.contains(f) {
+                    SharedString::from(f.to_string())
+                } else {
+                    self.font.family.clone()
+                }
+            }
+            None => self.font.family.clone(),
+        };
+        Font {
+            family,
+            weight: FontWeight(face.weight as f32),
+            style: if face.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            ..self.font.clone()
+        }
+    }
+
+    fn word(&mut self, word: &str, size: f32, font: &Font) -> f32 {
         if word.is_empty() {
             return 0.0;
         }
-        let key = (weight, size.to_bits(), word.to_string());
+        let key = (
+            font.family.clone(),
+            font.weight.0 as u16,
+            font.style == FontStyle::Italic,
+            size.to_bits(),
+            word.to_string(),
+        );
         if let Some(w) = self.words.get(&key) {
             return *w;
         }
         let run = TextRun {
             len: word.len(),
-            font: Font {
-                weight: FontWeight(weight as f32),
-                ..self.font.clone()
-            },
+            font: font.clone(),
             color: gpui::black(),
             background_color: None,
             underline: None,
@@ -64,13 +97,14 @@ impl Shaper {
         &mut self,
         text: &str,
         size: f32,
-        weight: u16,
+        face: Face<'_>,
         spacing: f32,
         max: Option<f32>,
     ) -> omarki_layout::Wrapped {
-        let space = self.word(" ", size, weight) + spacing;
+        let font = self.font(face);
+        let space = self.word(" ", size, &font) + spacing;
         omarki_layout::wrap(text, max, space, &mut |w| {
-            self.word(w, size, weight) + spacing * w.chars().count() as f32
+            self.word(w, size, &font) + spacing * w.chars().count() as f32
         })
     }
 }
@@ -79,8 +113,10 @@ impl GpuiText {
     pub fn new(ts: Arc<TextSystem>) -> Self {
         GpuiText {
             inner: Mutex::new(Shaper {
+                sys: ts.clone(),
                 ts: WindowTextSystem::new(ts),
                 font: font(SANS),
+                names: None,
                 words: HashMap::new(),
             }),
         }
@@ -106,14 +142,14 @@ impl TextMeasurer for GpuiText {
         &self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: Face<'_>,
         line_height: f32,
         letter_spacing: f32,
         max_width: Option<f32>,
     ) -> (f32, f32) {
         let w = self
             .shaper()
-            .wrap(text, font_size, weight, letter_spacing, max_width);
+            .wrap(text, font_size, face, letter_spacing, max_width);
         (w.widest.ceil(), w.lines.max(1) as f32 * line_height)
     }
 
@@ -121,12 +157,12 @@ impl TextMeasurer for GpuiText {
         &self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: Face<'_>,
         letter_spacing: f32,
         max_width: f32,
     ) -> Vec<usize> {
         self.shaper()
-            .wrap(text, font_size, weight, letter_spacing, Some(max_width))
+            .wrap(text, font_size, face, letter_spacing, Some(max_width))
             .breaks
     }
 }
@@ -573,10 +609,15 @@ fn paint_box(
     for f in &p.fills {
         let bg = match f {
             Fill::Solid(c) => fade(hsla(*c)).into(),
-            Fill::Linear { angle, from, to } => linear_gradient(
+            Fill::Linear {
+                angle,
+                from,
+                to,
+                at,
+            } => linear_gradient(
                 *angle,
-                linear_color_stop(fade(hsla(*from)), 0.),
-                linear_color_stop(fade(hsla(*to)), 1.),
+                linear_color_stop(fade(hsla(*from)), at[0]),
+                linear_color_stop(fade(hsla(*to)), at[1]),
             ),
         };
         window.paint_quad(quad(

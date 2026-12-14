@@ -146,3 +146,60 @@ fn a_side_border_overrides_border_in_layout_and_paint() {
     assert_eq!(i.x - c.x, 0.0);
     assert_eq!(i.w, 99.0, "100 minus the right stroke");
 }
+
+/// Records what layout asks to measure, and makes a serif italic face twice as wide.
+struct Recording(std::sync::Mutex<Vec<(String, Option<String>, bool)>>);
+
+impl omarki_layout::TextMeasurer for Recording {
+    fn measure(
+        &self,
+        text: &str,
+        font_size: f32,
+        face: omarki_layout::Face<'_>,
+        line_height: f32,
+        _letter_spacing: f32,
+        _max_width: Option<f32>,
+    ) -> (f32, f32) {
+        self.0.lock().unwrap().push((
+            text.to_string(),
+            face.family.map(str::to_string),
+            face.italic,
+        ));
+        let em = if face.italic { 1.0 } else { 0.5 };
+        (text.chars().count() as f32 * font_size * em, line_height)
+    }
+}
+
+#[test]
+fn text_is_measured_in_the_face_and_case_it_paints_in() {
+    let mut doc = Doc::new("faces");
+    let page = add(&mut doc, None, Node::new(NodeKind::Page, "Home"));
+    // Family and transform come from the parent, slant from the text itself.
+    let wrap = add(
+        &mut doc,
+        Some(page),
+        Node::frame("wrap").with_style(style(serde_json::json!({
+            "display": "flex",
+            "font-family": "\"DejaVu Serif\", serif",
+            "text-transform": "uppercase"
+        }))),
+    );
+    let t = add(
+        &mut doc,
+        Some(wrap),
+        Node::text("lede", "Hug me").with_style(style(serde_json::json!({
+            "font-size": "10px",
+            "font-style": "italic"
+        }))),
+    );
+    let m = Recording(Default::default());
+    // Plain layout, no paint: measurement must not depend on the display list being built.
+    let l = layout(&doc, page, 400.0, None, &[], &m).unwrap();
+    let seen = m.0.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .all(|(s, f, i)| s == "HUG ME" && f.as_deref() == Some("DejaVu Serif") && *i),
+        "{seen:?}"
+    );
+    assert_eq!(l.by_source(t).unwrap().w, 60.0, "6 chars at the italic 1em");
+}

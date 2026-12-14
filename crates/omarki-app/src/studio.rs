@@ -218,12 +218,38 @@ enum PickPart {
     Square,
     Hue,
     Alpha,
+    /// A gradient stop being dragged along the bar.
+    Stop(usize),
+}
+
+/// A two-stop linear gradient under edit: what the canvas can paint. The square, hue and alpha
+/// edit the selected stop.
+#[derive(Clone, Copy)]
+struct Grad {
+    angle: f32,
+    stops: [(Hsva, f32); 2],
+    sel: usize,
+}
+
+impl Grad {
+    fn css(&self) -> String {
+        let [(a, pa), (b, pb)] = self.stops;
+        format!(
+            "linear-gradient({}deg, {} {}%, {} {}%)",
+            self.angle.round(),
+            a.css(),
+            (pa * 100.0).round(),
+            b.css(),
+            (pb * 100.0).round()
+        )
+    }
 }
 
 /// The colour picker open under a Fill or Colour field. A drag is one transaction.
 struct Picker {
     key: &'static str,
     hsva: Hsva,
+    grad: Option<Grad>,
     drag: Option<PickPart>,
     txn: Option<TxnId>,
 }
@@ -234,6 +260,7 @@ struct PickerBounds {
     square: Cell<Bounds<Pixels>>,
     hue: Cell<Bounds<Pixels>>,
     alpha: Cell<Bounds<Pixels>>,
+    stops: Cell<Bounds<Pixels>>,
 }
 
 struct FieldEdit {
@@ -2764,9 +2791,34 @@ impl Studio {
         }
         self.picker_close(cx);
         let c = current.to_rgb();
+        let hsva_of = |c: omarki_core::Color| {
+            let c = canvas::hsla(c).to_rgb();
+            Hsva::from_rgba(c.r, c.g, c.b, c.a)
+        };
+        // A gradient fill opens as one, with its first stop selected.
+        let grad = (key == "background")
+            .then(|| {
+                let id = self.selected?;
+                let b = self.layout.as_ref()?.by_source(id)?;
+                match b.paint.as_ref()?.fills.first()? {
+                    omarki_layout::paint::Fill::Linear {
+                        angle,
+                        from,
+                        to,
+                        at,
+                    } => Some(Grad {
+                        angle: *angle,
+                        stops: [(hsva_of(*from), at[0]), (hsva_of(*to), at[1])],
+                        sel: 0,
+                    }),
+                    _ => None,
+                }
+            })
+            .flatten();
         self.picker = Some(Picker {
             key,
-            hsva: Hsva::from_rgba(c.r, c.g, c.b, c.a),
+            hsva: grad.map_or(Hsva::from_rgba(c.r, c.g, c.b, c.a), |g| g.stops[0].0),
+            grad,
             drag: None,
             txn: None,
         });
@@ -2785,8 +2837,12 @@ impl Studio {
 
     /// Writes the picker's colour into the open transaction, starting one if needed.
     fn picker_apply(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = &self.picker else { return };
-        let (key, value, open) = (p.key, p.hsva.css(), p.txn);
+        let Some(p) = &mut self.picker else { return };
+        if let Some(g) = &mut p.grad {
+            g.stops[g.sel].0 = p.hsva;
+        }
+        let value = p.grad.map_or_else(|| p.hsva.css(), |g| g.css());
+        let (key, open) = (p.key, p.txn);
         let Some(op) = self.style_op(&[(key, &value)]) else {
             return;
         };
@@ -2807,6 +2863,7 @@ impl Studio {
             PickPart::Square => self.picker_bounds.square.get(),
             PickPart::Hue => self.picker_bounds.hue.get(),
             PickPart::Alpha => self.picker_bounds.alpha.get(),
+            PickPart::Stop(_) => self.picker_bounds.stops.get(),
         };
         if b.size.width <= px(0.) || b.size.height <= px(0.) {
             return;
@@ -2822,6 +2879,16 @@ impl Studio {
             }
             PickPart::Hue => p.hsva.h = fx * 360.0,
             PickPart::Alpha => p.hsva.a = fx,
+            PickPart::Stop(i) => {
+                if let Some(g) = &mut p.grad {
+                    let at = (fx * 100.0).round() / 100.0;
+                    if g.stops[i].1 == at {
+                        return cx.notify();
+                    }
+                    g.stops[i].1 = at;
+                }
+                return self.picker_apply(cx);
+            }
         }
         // A click that lands on the colour already set changes nothing, so a token reference stays.
         if p.hsva.css() == before {
@@ -2834,6 +2901,14 @@ impl Studio {
         if let Some(part) = self.picker.as_ref().and_then(|p| p.drag) {
             self.picker_point(part, e.position, cx);
         }
+    }
+
+    /// A one-shot change to the gradient (mode, angle, swap, picking a stop): one undo step.
+    fn grad_edit(&mut self, f: impl FnOnce(&mut Picker), cx: &mut Context<Self>) {
+        let Some(p) = &mut self.picker else { return };
+        f(p);
+        self.picker_apply(cx);
+        self.picker_end(cx);
     }
 
     /// The end of a drag is the end of its undo step.
@@ -2852,6 +2927,8 @@ impl Studio {
         let p = self.picker.as_ref().filter(|p| p.key == key)?;
         let th = &self.th;
         let hsva = p.hsva;
+        let grad = p.grad;
+        let grad_mode = grad.is_some();
         let knob = th.size("icon-sm");
         let ring = th.border_width("strong");
         let white = th.comp_color("canvas", "handle-bg");
@@ -3082,12 +3159,14 @@ impl Studio {
                             MouseButton::Left,
                             cx.listener(move |s, _: &MouseDownEvent, _, cx| {
                                 match &token {
-                                    Some(path) => {
+                                    // A gradient stop takes the token's colour: stops are
+                                    // edited as literal colours.
+                                    Some(path) if !grad_mode => {
                                         let value = format!("{{{path}}}");
                                         s.set_styles(&format!("Use {value}"), &[(key, &value)], cx);
                                         s.picker_close(cx);
                                     }
-                                    None => {
+                                    _ => {
                                         let c = hsla.to_rgb();
                                         if let Some(p) = &mut s.picker {
                                             p.hsva = Hsva::from_rgba(c.r, c.g, c.b, c.a);
@@ -3109,6 +3188,137 @@ impl Studio {
                         })
                         .child(ui::color_swatch(th, hsla, th.size("icon-md")))
                 }));
+        // Fills can be a gradient: Solid or Linear, then the stops on a bar (click picks the
+        // nearest, drag moves it), the angle in 45° steps and a swap.
+        let fill_ui = (key == "background").then(|| {
+            let this = cx.entity().downgrade();
+            let mode = ui::tabs(
+                th,
+                &self.motion,
+                "fill-mode",
+                &["Solid", "Linear"],
+                grad_mode as usize,
+                move |i, _, cx| {
+                    let _ = this.update(cx, |s, cx| {
+                        s.grad_edit(
+                            move |p| match (i, p.grad) {
+                                (1, None) => {
+                                    p.grad = Some(Grad {
+                                        angle: 90.0,
+                                        stops: [(p.hsva, 0.0), (Hsva { a: 0.0, ..p.hsva }, 1.0)],
+                                        sel: 0,
+                                    })
+                                }
+                                (0, Some(g)) => {
+                                    p.hsva = g.stops[g.sel].0;
+                                    p.grad = None;
+                                }
+                                _ => {}
+                            },
+                            cx,
+                        )
+                    });
+                },
+            );
+            let Some(g) = grad else {
+                return mode.into_any_element();
+            };
+            let color = |i: usize| gpui::Hsla::from(g.stops[i].0.rgba());
+            let stop_knob = |i: usize| {
+                knob_at(g.stops[i].1, 0.5, color(i)).border_color(if i == g.sel {
+                    th.color("accent")
+                } else {
+                    gpui::black().opacity(0.4)
+                })
+            };
+            let bar = div()
+                .id("grad-bar")
+                .relative()
+                .w_full()
+                .h(bar_h)
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                        let b = s.picker_bounds.stops.get();
+                        if let Some(p) = &mut s.picker
+                            && let Some(g) = &mut p.grad
+                            && b.size.width > px(0.)
+                        {
+                            let fx = ((e.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+                            let i = if (g.stops[0].1 - fx).abs() <= (g.stops[1].1 - fx).abs() {
+                                0
+                            } else {
+                                1
+                            };
+                            g.sel = i;
+                            p.hsva = g.stops[i].0;
+                            p.drag = Some(PickPart::Stop(i));
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(th.color("text-tertiary"))
+                        .border(th.border_width("thin"))
+                        .border_color(th.color("border-default"))
+                        .child(div().size_full().rounded_full().bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(color(0), g.stops[0].1),
+                            gpui::linear_color_stop(color(1), g.stops[1].1),
+                        ))),
+                )
+                .child(
+                    travel(false)
+                        .child(track(|b| &b.stops))
+                        .child(stop_knob(1 - g.sel))
+                        .child(stop_knob(g.sel)),
+                );
+            let step = |id: &'static str, glyph: &'static str, f: fn(&mut Grad)| {
+                let this = cx.entity().downgrade();
+                ui::icon_button(th, &self.motion, id, glyph, false, move |_, _, cx| {
+                    let _ = this.update(cx, |s, cx| {
+                        s.grad_edit(
+                            |p| {
+                                if let Some(g) = &mut p.grad {
+                                    f(g);
+                                    p.hsva = g.stops[g.sel].0;
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                })
+            };
+            let angle = div()
+                .flex()
+                .items_center()
+                .gap(th.space("1"))
+                .child(step("grad-ccw", "chevron-left", |g| {
+                    g.angle = (g.angle - 45.0).rem_euclid(360.0)
+                }))
+                .child(value_box("Angle", format!("{}°", g.angle.round())))
+                .child(step("grad-cw", "chevron-right", |g| {
+                    g.angle = (g.angle + 45.0).rem_euclid(360.0)
+                }))
+                .child(step("grad-swap", "swap", |g| {
+                    let [(a, pa), (b, pb)] = g.stops;
+                    g.stops = [(b, 1.0 - pb), (a, 1.0 - pa)];
+                    g.sel = 1 - g.sel;
+                }));
+            div()
+                .flex()
+                .flex_col()
+                .gap(th.space("3"))
+                .child(mode)
+                .child(bar)
+                .child(angle)
+                .into_any_element()
+        });
         Some(
             div()
                 .id("picker")
@@ -3120,6 +3330,7 @@ impl Studio {
                 .bg(th.comp_color("menu", "bg"))
                 .border(th.border_width("thin"))
                 .border_color(th.comp_color("menu", "border"))
+                .children(fill_ui)
                 .child(square)
                 .child(hue)
                 .child(alpha)
@@ -3228,6 +3439,130 @@ impl Studio {
         )
     }
 
+    /// Left, centre, right or justified, as one segmented control.
+    fn text_align(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
+        const AT: [&str; 4] = ["left", "center", "right", "justify"];
+        let selected = match style_of(n, "text-align").as_str() {
+            "center" => 1,
+            "right" | "end" => 2,
+            "justify" => 3,
+            _ => 0,
+        };
+        let this = cx.entity().downgrade();
+        ui::tabs(
+            &self.th,
+            &self.motion,
+            "text-align",
+            &["Left", "Center", "Right", "Justify"],
+            selected,
+            move |i, _, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    s.set_styles("Align text", &[("text-align", AT[i])], cx);
+                });
+            },
+        )
+        .into_any_element()
+    }
+
+    /// Italic, underline, strikethrough and capitals as toggles. Rune has no type glyphs, so each
+    /// is its letter set the way it sets text: an italic I, an underlined U, a struck S.
+    fn text_style(
+        &self,
+        n: &Node,
+        run: Option<&omarki_layout::paint::PaintRun>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let th = &self.th;
+        let italic = run.is_some_and(|r| r.italic);
+        let under = run.is_some_and(|r| r.underline);
+        let strike = run.is_some_and(|r| r.strike);
+        let caps = style_of(n, "text-transform") == "uppercase";
+        type Set = (&'static str, &'static str);
+        let items: [(&str, bool, Set, Set); 4] = [
+            (
+                "I",
+                italic,
+                ("font-style", "italic"),
+                ("font-style", "normal"),
+            ),
+            (
+                "U",
+                under,
+                ("text-decoration", "underline"),
+                ("text-decoration", "none"),
+            ),
+            (
+                "S",
+                strike,
+                ("text-decoration", "line-through"),
+                ("text-decoration", "none"),
+            ),
+            (
+                "Aa",
+                caps,
+                ("text-transform", "uppercase"),
+                ("text-transform", "none"),
+            ),
+        ];
+        let pad = match th.comp("tabs", "padding") {
+            crate::ds::tokens::Tok::Px(v) => px(v),
+            _ => px(3.0),
+        };
+        div()
+            .flex()
+            .w_full()
+            .p(pad)
+            .gap(th.comp_px("tabs", "gap"))
+            .rounded(th.comp_px("tabs", "radius"))
+            .bg(th.comp_color("tabs", "bg"))
+            .children(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (glyph, on, set, unset))| {
+                        let key: SharedString = format!("text-style-{i}").into();
+                        let hot = self.motion.is_hot(&key);
+                        let (k, v) = if on { unset } else { set };
+                        let el = div()
+                            .id(gpui::ElementId::Name(key.clone()))
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(th.comp_px("tabs", "height") - pad * 2.0)
+                            .rounded(th.comp_px("tabs", "tab-radius"))
+                            .border(th.border_width("thin"))
+                            .border_color(if on {
+                                th.comp_color("tabs", "indicator-border")
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .t(th, "label")
+                            .cursor_pointer()
+                            .when(i == 0, |d| d.italic())
+                            .when(i == 1, |d| d.underline())
+                            .when(i == 2, |d| d.line_through())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.set_styles("Style text", &[(k, v)], cx);
+                            }))
+                            .child(glyph);
+                        let (bg, fg) = if on {
+                            (
+                                th.comp_color("tabs", "indicator-bg"),
+                                th.comp_color("tabs", "fg-selected"),
+                            )
+                        } else if hot {
+                            (gpui::transparent_black(), th.comp_color("tabs", "fg-hover"))
+                        } else {
+                            (gpui::transparent_black(), th.comp_color("tabs", "fg"))
+                        };
+                        self.motion
+                            .style(self.motion.hoverable(el, key.clone()), key, bg, Some(fg))
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Block, row or column: how a frame lays out its children, as one segmented control.
     fn flow(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
         let get = |k: &str| {
@@ -3313,6 +3648,9 @@ impl Studio {
                         ("font-weight", _, Some(r)) => format!("{}", r.weight),
                         ("line-height", _, _) => "normal".into(),
                         ("letter-spacing", _, _) => "0".into(),
+                        ("font-family", _, Some(r)) => {
+                            r.family.clone().unwrap_or_else(|| "Default".into())
+                        }
                         ("color", _, Some(r)) => {
                             format!("#{:02x}{:02x}{:02x}", r.color.r, r.color.g, r.color.b)
                         }
@@ -3483,6 +3821,14 @@ impl Studio {
                             th,
                             "Text",
                             vec![
+                                self.field(
+                                    "Family",
+                                    "font-family",
+                                    0.0,
+                                    css(&n, "font-family"),
+                                    computed("font-family"),
+                                    cx,
+                                ),
                                 ui::pair(
                                     th,
                                     self.field(
@@ -3531,6 +3877,8 @@ impl Studio {
                                     None,
                                     cx,
                                 ),
+                                self.text_align(&n, cx),
+                                self.text_style(&n, run.as_ref(), cx),
                             ]
                             .into_iter()
                             .chain(self.color_tools("color", cx))
@@ -3789,6 +4137,59 @@ mod tests {
         assert_eq!(nudge_css("88px 48px 72px", 2.0), "90px 50px 74px");
         assert_eq!(nudge_css("12px", -20.0), "0px");
         assert_eq!(nudge_css("0.92", 0.03), "0.95");
+    }
+
+    #[test]
+    fn an_edited_gradient_lays_out_with_its_stops_where_the_bar_put_them() {
+        use crate::ds::color::Hsva;
+        use omarki_layout::paint::Fill;
+        let red = Hsva {
+            h: 0.0,
+            s: 1.0,
+            v: 1.0,
+            a: 1.0,
+        };
+        let blue = Hsva {
+            h: 240.0,
+            s: 1.0,
+            v: 1.0,
+            a: 1.0,
+        };
+        let g = super::Grad {
+            angle: 135.0,
+            stops: [(red, 0.2), (blue, 0.75)],
+            sel: 1,
+        };
+        use omarki_core::{Doc, Node, NodeKind, Style, build, css::Braces};
+        let mut doc = Doc::new("grad");
+        let page = Node::new(NodeKind::Page, "Home");
+        let (page_id, mut card) = (page.id, Node::frame("card"));
+        let mut style = Style::default();
+        style.apply_css("height", "40px", &Braces).unwrap();
+        style
+            .apply_css("background", &g.css(), &Braces)
+            .expect("the editor writes valid CSS");
+        card.style = style;
+        let hero = card.id;
+        for (parent, node) in [(None, page), (Some(page_id), card)] {
+            let op = build::insert(&doc, parent, None, vec![node]);
+            doc.apply(&op).unwrap();
+        }
+        let page = page_id;
+        let l = omarki_layout::layout_for_paint(
+            &doc,
+            page,
+            1280.0,
+            None,
+            &[],
+            &omarki_layout::ApproxText::default(),
+        )
+        .unwrap();
+        let fills = &l.by_source(hero).unwrap().paint.as_ref().unwrap().fills;
+        let Some(Fill::Linear { angle, at, .. }) = fills.first() else {
+            panic!("{fills:?}");
+        };
+        assert_eq!((*angle, *at), (135.0, [0.2, 0.75]));
     }
 
     #[test]

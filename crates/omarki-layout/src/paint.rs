@@ -10,7 +10,13 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Fill {
     Solid(Color),
-    Linear { angle: f32, from: Color, to: Color },
+    /// The first and last stops, and where they sit along the line (0 to 1).
+    Linear {
+        angle: f32,
+        from: Color,
+        to: Color,
+        at: [f32; 2],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -99,6 +105,25 @@ impl Default for TextInherit {
     }
 }
 
+/// `text-transform` applied to a run's text. Layout measures and paint draws this same string.
+pub(crate) fn transform(text: &str, t: TextTransform) -> String {
+    match t {
+        TextTransform::Uppercase => text.to_uppercase(),
+        TextTransform::Lowercase => text.to_lowercase(),
+        TextTransform::Capitalize => text
+            .split(' ')
+            .map(|w| {
+                let mut c = w.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        TextTransform::None => text.to_string(),
+    }
+}
+
 pub(crate) struct Resolve<'a> {
     pub doc: &'a Doc,
     pub tmodes: &'a ActiveModes,
@@ -182,10 +207,15 @@ impl Resolve<'_> {
                             p.fills.push(if from == to {
                                 Fill::Solid(from)
                             } else {
+                                let pos = |s: Option<&omarki_core::css::Stop>, d: f32| {
+                                    s.and_then(|s| s.at)
+                                        .map_or(d, |a| (a / 100.0).clamp(0.0, 1.0))
+                                };
                                 Fill::Linear {
                                     angle: *angle,
                                     from,
                                     to,
+                                    at: [pos(stops.first(), 0.0), pos(stops.last(), 1.0)],
                                 }
                             });
                         }
@@ -267,22 +297,7 @@ impl Resolve<'_> {
 
     fn run(&self, r: &TextRun, base: &TextInherit, font_size: f32) -> PaintRun {
         let t = self.inherit(&r.style, base);
-        let text = match t.transform {
-            TextTransform::Uppercase => r.text.to_uppercase(),
-            TextTransform::Lowercase => r.text.to_lowercase(),
-            TextTransform::Capitalize => r
-                .text
-                .split(' ')
-                .map(|w| {
-                    let mut c = w.chars();
-                    c.next()
-                        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            TextTransform::None => r.text.clone(),
-        };
+        let text = transform(&r.text, t.transform);
         PaintRun {
             text,
             color: t.color,
