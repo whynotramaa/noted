@@ -143,6 +143,18 @@ impl Workspace {
         description: &str,
         payload: LibraryPayload,
     ) -> Result<LibraryItem, StoreError> {
+        self.save_item_sized(name, tags, description, payload, None)
+    }
+
+    /// [`Self::save_item`], recording the item's size in the file it came from.
+    pub fn save_item_sized(
+        &self,
+        name: &str,
+        tags: Vec<String>,
+        description: &str,
+        payload: LibraryPayload,
+        size: Option<[f32; 2]>,
+    ) -> Result<LibraryItem, StoreError> {
         let item = LibraryItem {
             id: NodeId::new().to_string(),
             name: name.into(),
@@ -150,6 +162,7 @@ impl Workspace {
             description: description.into(),
             payload,
             saved_ms: now_ms(),
+            size,
         };
         let path = self.lib_dir().join(format!("{}.json", item.id));
         let tmp = path.with_extension("json.tmp");

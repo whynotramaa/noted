@@ -34,6 +34,95 @@ pub enum Source {
 
 pub struct Open(pub Source);
 
+/// A library item, ready to list: what it is, what's in it, a preview, and its HTML for copying.
+#[derive(Clone)]
+struct Saved {
+    name: String,
+    kind: Kind,
+    contents: String,
+    from: String,
+    ago: String,
+    preview: Preview,
+    html: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Component,
+    Snippet,
+    System,
+}
+
+#[derive(Clone)]
+enum Preview {
+    /// The item's own layout, and its box within it, `[x, y, w, h]`.
+    Layout(Arc<LayoutResult>, [f32; 4]),
+    /// A design system's first colours.
+    Swatches(Vec<gpui::Hsla>),
+    None,
+}
+
+/// Lays an item out in a scratch file to preview it, and exports its HTML so a click can copy it.
+fn saved(item: &LibraryItem, now_ms: u64, text: &GpuiText) -> Saved {
+    use omarki_core::css::CssValue as _;
+    use omarki_store::library::LibraryPayload as P;
+    let (kind, contents) = match &item.payload {
+        P::Snippet { nodes, .. } => (Kind::Snippet, plural(nodes.len(), "layer")),
+        P::Component { set, .. } => (Kind::Component, plural(set.variants.len(), "variant")),
+        P::System { tokens, .. } => (
+            Kind::System,
+            plural(
+                tokens.collections.values().map(|c| c.tokens.len()).sum(),
+                "token",
+            ),
+        ),
+    };
+    let (mut preview, mut html) = (Preview::None, None);
+    if let P::System { tokens, .. } = &item.payload {
+        let colours = tokens
+            .collections
+            .values()
+            .flat_map(|c| {
+                c.tokens
+                    .values()
+                    .filter_map(|t| t.values.get(&c.default_mode).or(t.values.values().next()))
+            })
+            .filter_map(|v| omarki_core::Color::parse_css(v, &omarki_core::Braces).ok())
+            .take(5)
+            .map(paint::hsla)
+            .collect();
+        preview = Preview::Swatches(colours);
+    } else {
+        let (mut doc, page, _) = crate::blank();
+        if let Ok((ops, Some(root))) = omarki_store::library::insert_ops(&doc, item, page, None)
+            && ops.iter().all(|op| doc.apply(op).is_ok())
+        {
+            // Lay it out at the width it had where it was saved, so it fills as it did there.
+            let width = item.size.map_or(1280.0, |s| s[0]);
+            if let Some(l) = omarki_layout::layout_for_paint(&doc, page, width, None, &[], text)
+                && let Some(b) = l.by_source(root)
+            {
+                let r = [b.x, b.y, b.w, b.h];
+                preview = Preview::Layout(Arc::new(l), r);
+            }
+            let opts = omarki_html::ExportOptions {
+                keep_ids: true,
+                ..Default::default()
+            };
+            html = omarki_html::to_html(&doc, root, &opts).map(|b| b.html);
+        }
+    }
+    Saved {
+        name: item.name.clone(),
+        kind,
+        contents,
+        from: item.description.clone(),
+        ago: ago(now_ms.saturating_sub(item.saved_ms) / 1000),
+        preview,
+        html,
+    }
+}
+
 #[derive(Clone)]
 struct Card {
     title: SharedString,
@@ -51,7 +140,9 @@ pub struct Home {
     section: usize,
     recent: Vec<Card>,
     templates: Vec<Card>,
-    items: Vec<LibraryItem>,
+    items: Vec<Saved>,
+    /// The library row whose HTML was just copied.
+    copied: Option<usize>,
     loading: bool,
     _load: Option<Task<()>>,
     root: PathBuf,
@@ -66,7 +157,7 @@ pub struct Home {
     /// A drag on the weight control: where it started and the weight it started from.
     scrub: Option<(gpui::Pixels, u16)>,
     /// The font card under the pointer, where the pointer is, and what the card's pill says.
-    follow: Option<(usize, gpui::Point<gpui::Pixels>, String)>,
+    follow: Option<(SharedString, gpui::Point<gpui::Pixels>, String)>,
     _fonts: Option<Task<()>>,
     _catalog: Option<Task<()>>,
 }
@@ -121,7 +212,7 @@ impl Home {
         });
         let ws = Workspace::open(&workspace_root()).ok();
         let workspace = ws.as_ref().map(|w| (w.id(), w.name().into()));
-        let items = ws.as_ref().map(Workspace::items).unwrap_or_default();
+        let raw = ws.as_ref().map(Workspace::items).unwrap_or_default();
         let text = Arc::new(GpuiText::new(cx.text_system().clone()));
         let job = cx.background_spawn(async move {
             let now = SystemTime::now();
@@ -176,11 +267,18 @@ impl Home {
                     source: Source::Sample,
                 },
             ];
-            (recent, templates, used)
+            let now_ms = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let mut items: Vec<Saved> = raw.iter().map(|it| saved(it, now_ms, &text)).collect();
+            items.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+            (recent, templates, used, items)
         });
         let load = cx.spawn(async move |this, cx| {
-            let (recent, templates, used) = job.await;
+            let (recent, templates, used, items) = job.await;
             let _ = this.update(cx, |s, cx| {
+                s.items = items;
                 s.recent = recent;
                 s.templates = templates;
                 s.loading = false;
@@ -197,7 +295,8 @@ impl Home {
             section: 0,
             recent: Vec::new(),
             templates: Vec::new(),
-            items,
+            items: Vec::new(),
+            copied: None,
             loading: true,
             added: crate::ds::fonts::font_files(
                 &crate::ds::fonts::workspace_dir(&workspace_root()),
@@ -686,7 +785,7 @@ impl Home {
         let unit = th.space("24");
         [
             th.space("12"),
-            unit,
+            unit * 1.5,
             unit * 1.25,
             unit * 2.,
             unit,
@@ -859,10 +958,13 @@ impl Home {
             .h(th.space("20"))
             .border_b(th.border_width("thin"))
             .border_color(th.color("border-default"))
-            .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
-                s.follow = label.clone().map(|l| (i, e.position, l));
-                cx.notify();
-            }))
+            .on_mouse_move({
+                let key = key.clone();
+                cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
+                    s.follow = label.clone().map(|l| (key.clone(), e.position, l));
+                    cx.notify();
+                })
+            })
             .child(
                 div()
                     .w(num)
@@ -942,8 +1044,8 @@ impl Home {
     /// The pill that rides beside the pointer over a font card. It starts as a dot and unrolls
     /// into the label: GPUI can't hide or draw the system cursor, so it follows instead.
     fn follower(&self) -> Option<AnyElement> {
-        let (i, at, label) = self.follow.clone()?;
-        if !self.motion.is_hot(&format!("font-{i}")) {
+        let (key, at, label) = self.follow.clone()?;
+        if !self.motion.is_hot(&key) {
             return None;
         }
         let th = &self.th;
@@ -961,7 +1063,7 @@ impl Home {
         let size = th.text("caption");
         Some(
             div()
-                .id(("follow", i))
+                .id(gpui::ElementId::Name(format!("follow-{key}").into()))
                 .absolute()
                 .left(at.x + off)
                 .top(at.y + off)
@@ -976,7 +1078,7 @@ impl Home {
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(label)
                 .with_animation(
-                    ("follow-morph", i),
+                    SharedString::from(format!("morph-{key}")),
                     gpui::Animation::new(dur).with_easing(ease),
                     move |d, t| {
                         let lerp = |a: gpui::Pixels, b: gpui::Pixels| a + (b - a) * t;
@@ -1105,49 +1207,193 @@ impl Home {
         vec![div().flex().flex_col().children(out).into_any_element()]
     }
 
-    fn library(&self) -> Vec<AnyElement> {
+    /// A specimen cell for a library item: its own layout fitted into the frame, or a design
+    /// system's colours side by side.
+    fn preview_cell(&self, p: &Preview) -> gpui::Div {
+        let th = &self.th;
+        let chrome = self.chrome;
+        let cell = div()
+            .w(self.columns()[1])
+            .h(th.space("14"))
+            .flex_none()
+            .flex()
+            .overflow_hidden()
+            .border(th.border_width("thin"))
+            .border_color(th.color("border-default"));
+        match p.clone() {
+            // On the page's white, as every design thumbnail sits.
+            Preview::Layout(l, r) => cell.bg(chrome.page).child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, cx| {
+                        // Contain the item's box with a little air, centred; never enlarged
+                        // past twice its size, so a small button stays a button.
+                        let pad = 0.8;
+                        let zoom = (f32::from(b.size.width) * pad / r[2].max(1.0))
+                            .min(f32::from(b.size.height) * pad / r[3].max(1.0))
+                            .min(2.0);
+                        let c = b.center();
+                        let view = View {
+                            origin: gpui::point(
+                                c.x - gpui::px((r[0] + r[2] / 2.0) * zoom),
+                                c.y - gpui::px((r[1] + r[3] / 2.0) * zoom),
+                            ),
+                            zoom,
+                        };
+                        paint::paint(&l, view, b, Overlay::default(), chrome, window, cx);
+                    },
+                )
+                .size_full(),
+            ),
+            Preview::Swatches(cs) => {
+                cell.children(cs.into_iter().map(|c| div().flex_1().h_full().bg(c)))
+            }
+            Preview::None => cell.items_center().justify_center().child(icon(
+                "component",
+                th.size("icon-lg"),
+                th.color("icon-secondary"),
+                th.tone_mix(),
+            )),
+        }
+    }
+
+    /// One saved item as an index row. A click copies its HTML; paste it into any file.
+    fn library_row(&self, i: usize, it: &Saved, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.th;
+        let [num, _, kcol, ncol, scol, slot] = self.columns();
+        let key: SharedString = format!("lib-{i}").into();
+        let hot = self.motion.is_hot(&key);
+        let label = Some(match (self.copied == Some(i), it.html.is_some()) {
+            (true, _) => "Copied, paste into any file".to_string(),
+            (_, true) => "Click to copy".to_string(),
+            _ => it.contents.clone(),
+        });
+        let html = it.html.clone();
+        let big = th.text("h1");
+        let cap = |w: gpui::Pixels, text: String, tone: &str| {
+            div()
+                .w(w)
+                .flex_none()
+                .truncate()
+                .t(th, "caption")
+                .text_color(th.color(tone))
+                .child(text)
+        };
+        let el = div()
+            .id(gpui::ElementId::Name(key.clone()))
+            .flex()
+            .items_center()
+            .gap(th.space("4"))
+            .h(th.space("20"))
+            .border_b(th.border_width("thin"))
+            .border_color(th.color("border-default"))
+            .when(html.is_some(), |d| d.cursor_pointer())
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if let Some(h) = &html {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(h.clone()));
+                    s.copied = Some(i);
+                    if let Some(f) = &mut s.follow {
+                        f.2 = "Copied, paste into any file".into();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move({
+                let key = key.clone();
+                cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
+                    s.follow = label.clone().map(|l| (key.clone(), e.position, l));
+                    cx.notify();
+                })
+            })
+            .child(
+                div()
+                    .w(num)
+                    .flex_none()
+                    .pl(th.space("3"))
+                    .t(th, "label")
+                    .font_features(th.features("numeric"))
+                    .text_color(th.color("text-secondary"))
+                    .child(format!("{:02}", i + 1)),
+            )
+            .child(self.preview_cell(&it.preview))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(gpui::px(big.size))
+                    .line_height(gpui::px(big.line))
+                    .text_color(th.color("text-primary"))
+                    .child(it.name.clone()),
+            )
+            .child(cap(kcol, it.contents.clone(), "text-secondary"))
+            .child(cap(ncol, it.from.clone(), "text-secondary"))
+            .child(cap(scol, it.ago.clone(), "text-secondary"))
+            .child(div().w(slot).flex_none());
+        self.motion.bg(
+            self.motion.hoverable(el, key.clone()),
+            key,
+            if hot {
+                th.color("bg-hover")
+            } else {
+                gpui::transparent_black()
+            },
+        )
+    }
+
+    fn library(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let th = &self.th;
         if self.items.is_empty() {
             return vec![self.empty(
                 "bookmark",
                 "Nothing saved yet",
-                "Components and snippets you save from any file land here, ready to reuse across the workspace.",
+                "Select a layer in any file and press Ctrl Alt K. It lands here, ready to copy into another file.",
             )];
         }
-        let rows = self.items.iter().map(|it| {
+        let [num, cell, kcol, ncol, scol, slot] = self.columns();
+        let head = |w: Option<gpui::Pixels>, text: &'static str| {
+            div()
+                .when_some(w, |d, w| d.w(w).flex_none())
+                .when(w.is_none(), |d| d.flex_1())
+                .t(th, "caption")
+                .text_color(th.color("text-tertiary"))
+                .child(text)
+        };
+        let mut out = vec![
             div()
                 .flex()
                 .items_center()
-                .gap(th.space("3"))
-                .h(th.size("control-xl"))
-                .px(th.space("3"))
-                .border_b(th.border_width("thin"))
-                .border_color(th.color("border-subtle"))
-                .child(icon(
-                    "component",
-                    th.size("icon-sm"),
-                    th.color("accent"),
-                    th.tone_mix(),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .t(th, "label")
-                        .text_color(th.color("text-primary"))
-                        .child(it.name.clone()),
-                )
-                .child(
-                    div()
-                        .t(th, "caption")
-                        .text_color(th.color("text-tertiary"))
-                        .child(it.tags.join(", ")),
-                )
-                .into_any_element()
-        });
-        vec![
-            self.heading("Saved", Some(format!("{} items", self.items.len()))),
-            div().flex().flex_col().children(rows).into_any_element(),
-        ]
+                .gap(th.space("4"))
+                .pb(th.space("2"))
+                .child(head(Some(num), "No."))
+                .child(head(Some(cell), "Preview"))
+                .child(head(None, "Name"))
+                .child(head(Some(kcol), "Contents"))
+                .child(head(Some(ncol), "From"))
+                .child(head(Some(scol), "Saved"))
+                .child(div().w(slot).flex_none())
+                .into_any_element(),
+        ];
+        for (kind, title) in [
+            (Kind::Component, "Components"),
+            (Kind::Snippet, "Snippets"),
+            (Kind::System, "Design systems"),
+        ] {
+            let group: Vec<(usize, &Saved)> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.kind == kind)
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            out.push(self.band(title, group.len()));
+            for (i, it) in group {
+                out.push(self.library_row(i, it, cx));
+            }
+        }
+        vec![div().flex().flex_col().children(out).into_any_element()]
     }
 }
 
@@ -1156,7 +1402,7 @@ impl Render for Home {
         let th = self.th.clone();
         let (title, body) = match self.section {
             0 => ("Home", self.home(cx)),
-            1 => ("Library", self.library()),
+            1 => ("Library", self.library(cx)),
             _ => ("Fonts", self.fonts(cx)),
         };
         let mut actions: Vec<AnyElement> = Vec::new();

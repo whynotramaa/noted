@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LibraryPayload {
-    /// A plain subtree. Instances inside were flattened when saved.
-    Snippet { nodes: Vec<Node> },
+    /// A plain subtree. Instances inside were flattened when saved. `tokens` are the source
+    /// file's, so token references keep resolving in a file that lacks them.
+    Snippet {
+        nodes: Vec<Node>,
+        #[serde(default, skip_serializing_if = "tokens_empty")]
+        tokens: Tokens,
+    },
     /// A component set and the subtrees of its variants.
     Component { set: ComponentSet, nodes: Vec<Node> },
     /// A design system: tokens and optional breakpoints.
@@ -17,6 +22,10 @@ pub enum LibraryPayload {
         tokens: Tokens,
         breakpoints: BTreeMap<String, f32>,
     },
+}
+
+fn tokens_empty(t: &Tokens) -> bool {
+    t.collections.is_empty()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +38,9 @@ pub struct LibraryItem {
     pub description: String,
     pub payload: LibraryPayload,
     pub saved_ms: u64,
+    /// Width and height in the file it was saved from, so a preview can lay it out as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
 }
 
 fn flatten(r: &RNode, parent: Option<NodeId>, order: String, out: &mut Vec<Node>) {
@@ -62,7 +74,10 @@ pub fn snippet_from(doc: &Doc, root: NodeId) -> Option<LibraryPayload> {
     {
         first.kind = NodeKind::Frame;
     }
-    Some(LibraryPayload::Snippet { nodes })
+    Some(LibraryPayload::Snippet {
+        nodes,
+        tokens: doc.tokens.clone(),
+    })
 }
 
 pub fn component_from(doc: &Doc, id: ComponentId) -> Option<LibraryPayload> {
@@ -98,10 +113,22 @@ pub fn insert_ops(
     index: Option<usize>,
 ) -> Result<(Vec<Op>, Option<NodeId>), String> {
     match &item.payload {
-        LibraryPayload::Snippet { nodes } => {
+        LibraryPayload::Snippet { nodes, tokens } => {
             let (nodes, _) = remap(nodes);
             let root = nodes.first().map(|n| n.id);
-            Ok((vec![build::insert(doc, Some(parent), index, nodes)], root))
+            // Collections the snippet's tokens come from, where this file has none of that
+            // name. A collection the file already has is the file's to keep.
+            let mut ops: Vec<Op> = tokens
+                .collections
+                .iter()
+                .filter(|(name, _)| !doc.tokens.collections.contains_key(*name))
+                .map(|(name, c)| Op::SetCollection {
+                    name: name.clone(),
+                    collection: Some(c.clone()),
+                })
+                .collect();
+            ops.push(build::insert(doc, Some(parent), index, nodes));
+            Ok((ops, root))
         }
         LibraryPayload::Component { set, nodes } => {
             let mut ops = Vec::new();

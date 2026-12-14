@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use omarki_core::tokens::TokenDef;
 use omarki_core::*;
 use omarki_store::library::{component_from, insert_ops, snippet_from};
 use omarki_store::*;
@@ -164,4 +165,78 @@ fn library_moves_snippets_and_components_between_files() {
     let graph = ws.component_graph().unwrap();
     assert_eq!(graph[&comp].len(), 2);
     assert!(graph[&comp].iter().all(|(p, _)| p == &b_path));
+}
+
+/// A snippet saved from one file keeps its token references resolving in a file without them.
+#[test]
+fn snippets_bring_their_tokens() {
+    let mut src = Doc::new("src");
+    let page = Node::new(NodeKind::Page, "P");
+    let pid = page.id;
+    src.apply(&build::insert(&src, None, None, vec![page]))
+        .unwrap();
+    let mut col = Collection::new(&["light"]);
+    col.tokens.insert(
+        "ink".into(),
+        TokenDef {
+            ty: TokenType::Color,
+            values: [("light".to_string(), "#112233".to_string())].into(),
+            description: String::new(),
+        },
+    );
+    src.apply(&Op::SetCollection {
+        name: "color".into(),
+        collection: Some(col),
+    })
+    .unwrap();
+    let mut box_ = Node::new(NodeKind::Frame, "Box");
+    box_.style
+        .apply_css("background", "{color.ink}", &Braces)
+        .unwrap();
+    let bid = box_.id;
+    src.apply(&build::insert(&src, Some(pid), None, vec![box_]))
+        .unwrap();
+
+    let item = LibraryItem {
+        id: "x".into(),
+        name: "Box".into(),
+        tags: vec![],
+        description: String::new(),
+        payload: snippet_from(&src, bid).unwrap(),
+        saved_ms: 0,
+        size: None,
+    };
+    let mut dst = Doc::new("dst");
+    let page = Node::new(NodeKind::Page, "P");
+    let dp = page.id;
+    dst.apply(&build::insert(&dst, None, None, vec![page]))
+        .unwrap();
+    let (ops, _) = insert_ops(&dst, &item, dp, None).unwrap();
+    for op in &ops {
+        dst.apply(op).unwrap();
+    }
+    assert!(dst.tokens.collections.contains_key("color"));
+
+    // A file that already has the collection keeps its own values.
+    let mut own = Collection::new(&["light"]);
+    own.tokens.insert(
+        "ink".into(),
+        TokenDef {
+            ty: TokenType::Color,
+            values: [("light".to_string(), "#ffffff".to_string())].into(),
+            description: String::new(),
+        },
+    );
+    let mut keep = Doc::new("keep");
+    let page = Node::new(NodeKind::Page, "P");
+    let kp = page.id;
+    keep.apply(&build::insert(&keep, None, None, vec![page]))
+        .unwrap();
+    keep.apply(&Op::SetCollection {
+        name: "color".into(),
+        collection: Some(own.clone()),
+    })
+    .unwrap();
+    let (ops, _) = insert_ops(&keep, &item, kp, None).unwrap();
+    assert_eq!(ops.len(), 1, "only the insert");
 }

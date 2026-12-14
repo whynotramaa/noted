@@ -56,6 +56,7 @@ actions!(
         Paste,
         Duplicate,
         SelectAll,
+        SaveToLibrary,
     ]
 );
 
@@ -87,6 +88,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, Some("Studio")),
         KeyBinding::new("ctrl-d", Duplicate, Some("Studio")),
         KeyBinding::new("ctrl-a", SelectAll, Some("Studio")),
+        KeyBinding::new("ctrl-alt-k", SaveToLibrary, Some("Studio")),
     ]);
 }
 
@@ -182,6 +184,9 @@ pub struct Studio {
     marquee: Option<([f32; 2], [f32; 2])>,
     /// Alt is held: show redlines from the selection to the hovered layer.
     alt: bool,
+    /// A short message in the status bar, such as a library save.
+    notice: Option<SharedString>,
+    _notice: Option<Task<()>>,
     picker: Option<Picker>,
     picker_bounds: Rc<PickerBounds>,
     hovered: Option<NodeId>,
@@ -385,6 +390,8 @@ impl Studio {
             also: Vec::new(),
             marquee: None,
             alt: false,
+            notice: None,
+            _notice: None,
             picker: None,
             picker_bounds: Rc::new(PickerBounds::default()),
             hovered: None,
@@ -629,6 +636,49 @@ impl Studio {
             })
             .unwrap_or((self.page, None));
         self.insert_groups("Duplicate", Vec::new(), groups, parent, index, cx);
+    }
+
+    /// Saves the selected layer to the workspace library as a snippet, off the UI thread, and
+    /// says so in the status bar.
+    fn save_to_library(&mut self, _: &SaveToLibrary, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let doc = self.doc();
+        let Some(node) = doc.node(id) else { return };
+        let Some(payload) = omarki_store::library::snippet_from(doc, id) else {
+            return;
+        };
+        let name = node.name.clone();
+        let tags = vec![kind_label(node).to_lowercase()];
+        let from = self.title.to_string();
+        let size = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.by_source(id))
+            .map(|b| [b.w, b.h]);
+        let root = crate::home::workspace_root();
+        let job = cx.background_spawn(async move {
+            let ws = omarki_store::Workspace::open(&root).map_err(|e| e.to_string())?;
+            ws.save_item_sized(&name, tags, &from, payload, size)
+                .map(|it| it.name)
+                .map_err(|e| e.to_string())
+        });
+        self._notice = Some(cx.spawn(async move |this, cx| {
+            let text = match job.await {
+                Ok(name) => format!("Saved \u{201c}{name}\u{201d} to the library"),
+                Err(e) => format!("Couldn't save to the library: {e}"),
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.notice = Some(text.into());
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(4))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.notice = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// Selects every sibling of the primary selection, or every top-level layer.
@@ -3153,6 +3203,22 @@ impl Studio {
             .child(format!("{layers} layers"))
             .child(format!("Layout {:.1} ms", self.layout_ms))
             .child(div().flex_1())
+            .when_some(self.notice.clone(), |d, n| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(th.space("1-5"))
+                        .text_color(th.color("text-secondary"))
+                        .child(icon(
+                            "check",
+                            th.size("icon-xs"),
+                            th.color("success"),
+                            th.tone_mix(),
+                        ))
+                        .child(n),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -3275,6 +3341,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::save_to_library))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_parent))
             .on_action(cx.listener(Self::zoom_in))
