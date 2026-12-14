@@ -492,6 +492,8 @@
   --bg-selected: rgba(255,255,255,0.095);
   --bg-scrim: rgba(6,6,8,0.62);
   --bg-glass: rgba(38,39,43,0.72);
+  --bg-band: #1F2023;
+  --text-on-band: #F4F4F6;
   --border-subtle: rgba(255,255,255,0.06);
   --border-default: rgba(255,255,255,0.09);
   --border-strong: rgba(255,255,255,0.15);
@@ -582,6 +584,8 @@
   --bg-selected: rgba(15,16,18,0.08);
   --bg-scrim: rgba(20,21,23,0.32);
   --bg-glass: rgba(255,255,255,0.76);
+  --bg-band: #0F1012;
+  --text-on-band: #FFFFFF;
   --border-subtle: rgba(15,16,18,0.06);
   --border-default: rgba(15,16,18,0.10);
   --border-strong: rgba(15,16,18,0.17);
@@ -673,6 +677,8 @@
     --bg-selected: rgba(15,16,18,0.08);
     --bg-scrim: rgba(20,21,23,0.32);
     --bg-glass: rgba(255,255,255,0.76);
+    --bg-band: #0F1012;
+    --text-on-band: #FFFFFF;
     --border-subtle: rgba(15,16,18,0.06);
     --border-default: rgba(15,16,18,0.10);
     --border-strong: rgba(15,16,18,0.17);

@@ -478,6 +478,17 @@ impl Home {
         cx: &mut Context<Self>,
         body: impl Fn(gpui::Hsla) -> gpui::Div + 'static,
     ) -> AnyElement {
+        self.clickable(key, cx, move |_, cx| cx.emit(Open(source.clone())), body)
+    }
+
+    /// A card that does `act` when clicked, with the same hover and corner handling as `opener`.
+    fn clickable(
+        &self,
+        key: SharedString,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Home, &mut Context<Home>) + 'static,
+        body: impl Fn(gpui::Hsla) -> gpui::Div + 'static,
+    ) -> AnyElement {
         let th = &self.th;
         let hot = self.motion.is_hot(&key);
         let ground = if hot {
@@ -491,9 +502,7 @@ impl Home {
             th.comp_color("card", "border")
         };
         let (radius, width) = (th.comp_px("card", "radius"), th.border_width("thin"));
-        let open = Rc::new(
-            cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(Open(source.clone()))),
-        );
+        let open = Rc::new(cx.listener(move |s, _: &gpui::ClickEvent, _, cx| act(s, cx)));
         let m = self.motion.clone();
         let k = key.clone();
         self.motion.tint(key, ground, move |c| {
@@ -712,8 +721,8 @@ impl Home {
             tiles.push(self.tile(i, c, cx));
         }
         let start = div()
-            .flex()
-            .flex_wrap()
+            .grid()
+            .grid_cols(4)
             .gap(th.space("3"))
             .children(tiles)
             .into_any_element();
@@ -778,14 +787,17 @@ impl Home {
         }
     }
 
+    /// Running text for the font index: every letter, figures and the punctuation that shows a face's
+    /// character first.
+    const SPECIMEN: &str = "Sphinx of black quartz, judge my vow. 0123456789 & ?!";
+
     /// The index's column widths, from tokens: number, specimen cell, weights, notes, source,
     /// and a slot for the remove button so every row lines up whether it has one or not.
-    fn columns(&self) -> [gpui::Pixels; 6] {
+    fn columns(&self) -> [gpui::Pixels; 5] {
         let th = &self.th;
         let unit = th.space("24");
         [
             th.space("12"),
-            unit * 1.5,
             unit * 1.25,
             unit * 2.,
             unit,
@@ -796,7 +808,7 @@ impl Home {
     /// The row of small column labels over the index.
     fn index_header(&self) -> AnyElement {
         let th = &self.th;
-        let [num, cell, weights, notes, source, slot] = self.columns();
+        let [num, weights, notes, source, slot] = self.columns();
         let cap = |w: Option<gpui::Pixels>, text: &'static str| {
             div()
                 .when_some(w, |d, w| d.w(w).flex_none())
@@ -811,7 +823,6 @@ impl Home {
             .gap(th.space("4"))
             .pb(th.space("2"))
             .child(cap(Some(num), "No."))
-            .child(cap(Some(cell), "Specimen"))
             .child(cap(None, "Family"))
             .child(cap(Some(weights), "Weights"))
             .child(cap(Some(notes), "Notes"))
@@ -821,7 +832,7 @@ impl Home {
     }
 
     /// A group's title on a solid band, as an index's section break.
-    fn band(&self, title: &'static str, count: usize) -> AnyElement {
+    fn band(&self, title: &'static str, count: usize, first: bool) -> AnyElement {
         let th = &self.th;
         div()
             .flex()
@@ -829,9 +840,9 @@ impl Home {
             .justify_between()
             .h(th.size("control-sm"))
             .px(th.space("3"))
-            .mt(th.space("6"))
-            .bg(th.color("text-primary"))
-            .text_color(th.color("text-inverse"))
+            .when(!first, |d| d.mt(th.space("6")))
+            .bg(th.color("bg-band"))
+            .text_color(th.color("text-on-band"))
             .child(div().t(th, "label").child(title))
             .child(div().t(th, "caption").child(count.to_string()))
             .into_any_element()
@@ -849,7 +860,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let th = &self.th;
-        let [num, cell, wcol, ncol, scol, slot] = self.columns();
+        let [num, wcol, ncol, scol, slot] = self.columns();
         let key: SharedString = format!("font-{i}").into();
         let hot = self.motion.is_hot(&key);
         let weights: Vec<u16> = fam
@@ -948,7 +959,7 @@ impl Home {
                     th.color("text-primary")
                 })
         };
-        let (big, glyph) = (th.text("h1"), th.text("h2"));
+        let (big, line) = (th.text("h1"), th.text("body-lg"));
         let label = fam.map(offer);
         let el = div()
             .id(gpui::ElementId::Name(key.clone()))
@@ -976,32 +987,32 @@ impl Home {
                     .child(format!("{:02}", i + 1)),
             )
             .child(
-                family(
-                    div()
-                        .w(cell)
-                        .h(th.space("14"))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        // Outlined, not filled: any fill matches the hover tint in one theme.
-                        .border(th.border_width("thin"))
-                        .border_color(th.color("border-default"))
-                        .text_size(gpui::px(glyph.size))
-                        .line_height(gpui::px(glyph.line)),
-                )
-                .child("Ag"),
-            )
-            .child(
-                family(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(gpui::px(big.size))
-                        .line_height(gpui::px(big.line)),
-                )
-                .child(name.to_string()),
+                // The name as the headline and a line of running text under it, both set in the
+                // family itself: the name shows the display cut, the line how it reads.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        family(
+                            div()
+                                .truncate()
+                                .text_size(gpui::px(big.size))
+                                .line_height(gpui::px(big.line)),
+                        )
+                        .child(name.to_string()),
+                    )
+                    .child(
+                        family(
+                            div()
+                                .truncate()
+                                .text_size(gpui::px(line.size))
+                                .line_height(gpui::px(line.line)),
+                        )
+                        .text_color(th.color("text-tertiary"))
+                        .child(Self::SPECIMEN),
+                    ),
             )
             .child(
                 div()
@@ -1043,7 +1054,7 @@ impl Home {
 
     /// The pill that rides beside the pointer over a font card. It starts as a dot and unrolls
     /// into the label: GPUI can't hide or draw the system cursor, so it follows instead.
-    fn follower(&self) -> Option<AnyElement> {
+    fn follower(&self, view: gpui::Size<gpui::Pixels>) -> Option<AnyElement> {
         let (key, at, label) = self.follow.clone()?;
         if !self.motion.is_hot(&key) {
             return None;
@@ -1065,7 +1076,14 @@ impl Home {
             div()
                 .id(gpui::ElementId::Name(format!("follow-{key}").into()))
                 .absolute()
-                .left(at.x + off)
+                .map(|d| {
+                    // Near the window's right edge it hangs off the pointer's other side.
+                    if at.x + off + wide > view.width - off {
+                        d.right(view.width - at.x + off)
+                    } else {
+                        d.left(at.x + off)
+                    }
+                })
                 .top(at.y + off)
                 .flex()
                 .items_center()
@@ -1198,7 +1216,7 @@ impl Home {
             if group.is_empty() {
                 continue;
             }
-            out.push(self.band(title, group.len()));
+            out.push(self.band(title, group.len(), i == 0));
             for (name, fam, n) in group {
                 out.push(self.font_row(i, &name, fam, n, cx));
                 i += 1;
@@ -1207,88 +1225,40 @@ impl Home {
         vec![div().flex().flex_col().children(out).into_any_element()]
     }
 
-    /// A specimen cell for a library item: its own layout fitted into the frame, or a design
-    /// system's colours side by side.
-    fn preview_cell(&self, p: &Preview) -> gpui::Div {
-        let th = &self.th;
+    /// One saved item as a card: its own layout as the preview, its name, what it holds and
+    /// where it came from. A click copies its HTML; paste it into any file.
+    fn library_card(
+        &self,
+        i: usize,
+        it: &Saved,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let th = self.th.clone();
+        let inset = th.space("1-5");
+        let radius = self.inner_radius(inset);
+        let preview_h = (width - inset * 2.) * 0.625;
         let chrome = self.chrome;
-        let cell = div()
-            .w(self.columns()[1])
-            .h(th.space("14"))
-            .flex_none()
-            .flex()
-            .overflow_hidden()
-            .border(th.border_width("thin"))
-            .border_color(th.color("border-default"));
-        match p.clone() {
-            // On the page's white, as every design thumbnail sits.
-            Preview::Layout(l, r) => cell.bg(chrome.page).child(
-                canvas(
-                    |_, _, _| {},
-                    move |b, _, window, cx| {
-                        // Contain the item's box with a little air, centred; never enlarged
-                        // past twice its size, so a small button stays a button.
-                        let pad = 0.8;
-                        let zoom = (f32::from(b.size.width) * pad / r[2].max(1.0))
-                            .min(f32::from(b.size.height) * pad / r[3].max(1.0))
-                            .min(2.0);
-                        let c = b.center();
-                        let view = View {
-                            origin: gpui::point(
-                                c.x - gpui::px((r[0] + r[2] / 2.0) * zoom),
-                                c.y - gpui::px((r[1] + r[3] / 2.0) * zoom),
-                            ),
-                            zoom,
-                        };
-                        paint::paint(&l, view, b, Overlay::default(), chrome, window, cx);
-                    },
-                )
-                .size_full(),
-            ),
-            Preview::Swatches(cs) => {
-                cell.children(cs.into_iter().map(|c| div().flex_1().h_full().bg(c)))
-            }
-            Preview::None => cell.items_center().justify_center().child(icon(
-                "component",
-                th.size("icon-lg"),
-                th.color("icon-secondary"),
-                th.tone_mix(),
-            )),
-        }
-    }
-
-    /// One saved item as an index row. A click copies its HTML; paste it into any file.
-    fn library_row(&self, i: usize, it: &Saved, cx: &mut Context<Self>) -> AnyElement {
-        let th = &self.th;
-        let [num, _, kcol, ncol, scol, slot] = self.columns();
         let key: SharedString = format!("lib-{i}").into();
-        let hot = self.motion.is_hot(&key);
-        let label = Some(match (self.copied == Some(i), it.html.is_some()) {
+        let label = match (self.copied == Some(i), it.html.is_some()) {
             (true, _) => "Copied, paste into any file".to_string(),
             (_, true) => "Click to copy".to_string(),
             _ => it.contents.clone(),
-        });
-        let html = it.html.clone();
-        let big = th.text("h1");
-        let cap = |w: gpui::Pixels, text: String, tone: &str| {
-            div()
-                .w(w)
-                .flex_none()
-                .truncate()
-                .t(th, "caption")
-                .text_color(th.color(tone))
-                .child(text)
         };
-        let el = div()
-            .id(gpui::ElementId::Name(key.clone()))
-            .flex()
-            .items_center()
-            .gap(th.space("4"))
-            .h(th.space("20"))
-            .border_b(th.border_width("thin"))
-            .border_color(th.color("border-default"))
-            .when(html.is_some(), |d| d.cursor_pointer())
-            .on_click(cx.listener(move |s, _, _, cx| {
+        let html = it.html.clone();
+        let it = it.clone();
+        let follow = cx.listener({
+            let key = key.clone();
+            move |s: &mut Home, e: &gpui::MouseMoveEvent, _, cx| {
+                s.follow = Some((key.clone(), e.position, label.clone()));
+                cx.notify();
+            }
+        });
+        let follow = Rc::new(follow);
+        self.clickable(
+            key,
+            cx,
+            move |s, cx| {
                 if let Some(h) = &html {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(h.clone()));
                     s.copied = Some(i);
@@ -1297,46 +1267,63 @@ impl Home {
                     }
                     cx.notify();
                 }
-            }))
-            .on_mouse_move({
-                let key = key.clone();
-                cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
-                    s.follow = label.clone().map(|l| (key.clone(), e.position, l));
-                    cx.notify();
-                })
-            })
-            .child(
+            },
+            move |ground| {
+                let follow = follow.clone();
                 div()
-                    .w(num)
-                    .flex_none()
-                    .pl(th.space("3"))
-                    .t(th, "label")
-                    .font_features(th.features("numeric"))
-                    .text_color(th.color("text-secondary"))
-                    .child(format!("{:02}", i + 1)),
-            )
-            .child(self.preview_cell(&it.preview))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(gpui::px(big.size))
-                    .line_height(gpui::px(big.line))
-                    .text_color(th.color("text-primary"))
-                    .child(it.name.clone()),
-            )
-            .child(cap(kcol, it.contents.clone(), "text-secondary"))
-            .child(cap(ncol, it.from.clone(), "text-secondary"))
-            .child(cap(scol, it.ago.clone(), "text-secondary"))
-            .child(div().w(slot).flex_none());
-        self.motion.bg(
-            self.motion.hoverable(el, key.clone()),
-            key,
-            if hot {
-                th.color("bg-hover")
-            } else {
-                gpui::transparent_black()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .p(inset)
+                    .on_mouse_move(move |e, w, cx| follow(e, w, cx))
+                    .child(div().w_full().h(preview_h).child(preview(
+                        &th,
+                        chrome,
+                        it.preview.clone(),
+                        radius,
+                        ground,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .px(th.space("1-5"))
+                            .pt(th.space("2-5"))
+                            .pb(th.space("1-5"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .gap(th.space("2"))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .t(&th, "label")
+                                            .text_color(th.color("text-primary"))
+                                            .child(it.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .t(&th, "caption")
+                                            .text_color(th.color("text-tertiary"))
+                                            .child(it.contents.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .t(&th, "caption")
+                                    .text_color(th.color("text-tertiary"))
+                                    .child(if it.from.is_empty() {
+                                        it.ago.clone()
+                                    } else {
+                                        format!("{} · {}", it.from, it.ago)
+                                    }),
+                            ),
+                    )
             },
         )
     }
@@ -1350,55 +1337,39 @@ impl Home {
                 "Select a layer in any file and press Ctrl Alt K. It lands here, ready to copy into another file.",
             )];
         }
-        let [num, cell, kcol, ncol, scol, slot] = self.columns();
-        let head = |w: Option<gpui::Pixels>, text: &'static str| {
-            div()
-                .when_some(w, |d, w| d.w(w).flex_none())
-                .when(w.is_none(), |d| d.flex_1())
-                .t(th, "caption")
-                .text_color(th.color("text-tertiary"))
-                .child(text)
-        };
-        let mut out = vec![
-            div()
-                .flex()
-                .items_center()
-                .gap(th.space("4"))
-                .pb(th.space("2"))
-                .child(head(Some(num), "No."))
-                .child(head(Some(cell), "Preview"))
-                .child(head(None, "Name"))
-                .child(head(Some(kcol), "Contents"))
-                .child(head(Some(ncol), "From"))
-                .child(head(Some(scol), "Saved"))
-                .child(div().w(slot).flex_none())
-                .into_any_element(),
-        ];
+        let gap = th.space("3");
+        let width = (th.layout("content-max") - gap * 3.) / 4.;
+        let mut out = Vec::new();
         for (kind, title) in [
             (Kind::Component, "Components"),
             (Kind::Snippet, "Snippets"),
             (Kind::System, "Design systems"),
         ] {
-            let group: Vec<(usize, &Saved)> = self
+            let cards: Vec<AnyElement> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter(|(_, it)| it.kind == kind)
+                .map(|(i, it)| self.library_card(i, it, width, cx))
                 .collect();
-            if group.is_empty() {
+            if cards.is_empty() {
                 continue;
             }
-            out.push(self.band(title, group.len()));
-            for (i, it) in group {
-                out.push(self.library_row(i, it, cx));
-            }
+            let n = cards.len();
+            let grid = div()
+                .grid()
+                .grid_cols(4)
+                .gap(gap)
+                .children(cards)
+                .into_any_element();
+            out.push(self.section(title, Some(n.to_string()), grid));
         }
-        vec![div().flex().flex_col().children(out).into_any_element()]
+        out
     }
 }
 
 impl Render for Home {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.th.clone();
         let (title, body) = match self.section {
             0 => ("Home", self.home(cx)),
@@ -1425,7 +1396,7 @@ impl Render for Home {
             );
         }
         let gap = th.space("6");
-        let follower = self.follower();
+        let follower = self.follower(window.viewport_size());
         div()
             .relative()
             .flex()
@@ -1531,20 +1502,7 @@ fn thumb(
                             zoom,
                         };
                         paint::paint(&l, view, b, Overlay::default(), chrome, window, cx);
-                        let ring = gpui::Bounds {
-                            origin: b.origin - gpui::point(radius, radius),
-                            size: b.size + gpui::size(radius * 2., radius * 2.),
-                        };
-                        window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
-                            w.paint_quad(gpui::quad(
-                                ring,
-                                radius * 2.,
-                                gpui::transparent_black(),
-                                radius,
-                                ground,
-                                gpui::BorderStyle::Solid,
-                            ));
-                        });
+                        round_corners(window, b, radius, ground);
                     },
                 )
                 .size_full(),
@@ -1556,6 +1514,106 @@ fn thumb(
                 th.tone_mix(),
             )),
         })
+}
+
+/// Paints `ground` over the corners of `b` outside a `radius` curve: a ring as thick as the
+/// radius around the frame, clipped to it. GPUI only clips to rectangles.
+fn round_corners(
+    window: &mut Window,
+    b: gpui::Bounds<gpui::Pixels>,
+    radius: gpui::Pixels,
+    ground: gpui::Hsla,
+) {
+    let ring = gpui::Bounds {
+        origin: b.origin - gpui::point(radius, radius),
+        size: b.size + gpui::size(radius * 2., radius * 2.),
+    };
+    window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
+        w.paint_quad(gpui::quad(
+            ring,
+            radius * 2.,
+            gpui::transparent_black(),
+            radius,
+            ground,
+            gpui::BorderStyle::Solid,
+        ));
+    });
+}
+
+/// A library item's preview: its layout contained and centred on its page (never more
+/// than twice its size, so a button stays a button), or a design system's colours side by side.
+fn preview(
+    th: &Theme,
+    chrome: Chrome,
+    p: Preview,
+    radius: gpui::Pixels,
+    ground: gpui::Hsla,
+) -> gpui::Div {
+    let edge = th.border_width("thin");
+    let frame = div()
+        .relative()
+        .size_full()
+        .flex()
+        .overflow_hidden()
+        .rounded(radius);
+    let body = match p {
+        // On the page colour it was designed on, so dark text on a transparent row still reads,
+        // with a hairline so a white page keeps its edge on a white card.
+        Preview::Layout(l, r) => frame
+            .bg(chrome.page)
+            .border(edge)
+            .border_color(th.color("border-subtle"))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, cx| {
+                        // The frame is the page; the scratch page's own edge would box the item in.
+                        let chrome = Chrome {
+                            page_edge: gpui::transparent_black(),
+                            ..chrome
+                        };
+                        let zoom = (f32::from(b.size.width) * 0.7 / r[2].max(1.0))
+                            .min(f32::from(b.size.height) * 0.7 / r[3].max(1.0))
+                            .min(2.0);
+                        let c = b.center();
+                        let view = View {
+                            origin: gpui::point(
+                                c.x - gpui::px((r[0] + r[2] / 2.0) * zoom),
+                                c.y - gpui::px((r[1] + r[3] / 2.0) * zoom),
+                            ),
+                            zoom,
+                        };
+                        paint::paint(&l, view, b, Overlay::default(), chrome, window, cx);
+                    },
+                )
+                .size_full(),
+            ),
+        Preview::Swatches(cs) => {
+            frame.children(cs.into_iter().map(|c| div().flex_1().h_full().bg(c)))
+        }
+        Preview::None => frame
+            .bg(th.color("bg-canvas"))
+            .items_center()
+            .justify_center()
+            .child(icon(
+                "component",
+                th.size("icon-lg"),
+                th.color("icon-secondary"),
+                th.tone_mix(),
+            )),
+    };
+    body.child(
+        canvas(
+            |_, _, _| {},
+            move |b, _, window, _| round_corners(window, b, radius, ground),
+        )
+        // Out over the hairline, whose corner would otherwise show past the curve.
+        .absolute()
+        .top(-edge)
+        .left(-edge)
+        .right(-edge)
+        .bottom(-edge),
+    )
 }
 
 /// The hover colour laid over the card's, as one opaque colour. The token is translucent, and a
