@@ -589,6 +589,29 @@ impl Studio {
         }
     }
 
+    /// Sets several properties on the selection as one undoable step.
+    fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let mut style = Style::default();
+        for (k, v) in props {
+            if style.apply_css(k, v, &Braces).is_err() {
+                return;
+            }
+        }
+        let txn = self.editor.begin(self.me.clone(), label.to_string());
+        let op = Op::SetStyle {
+            id,
+            mode: None,
+            patch: StylePatch::set(style),
+        };
+        if self.editor.apply(txn, op).is_ok() {
+            let _ = self.editor.commit(txn);
+        } else {
+            let _ = self.editor.rollback(txn);
+        }
+        self.changed(cx);
+    }
+
     fn scrub_end(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = self.scrub.take() {
             let _ = self.editor.commit(s.txn);
@@ -1051,14 +1074,28 @@ impl Studio {
             }
             _ => computed.clone(),
         };
+        // One box per value: the label sits inside it and is the scrub handle, so paired
+        // numbers fit two to a row instead of stretching across the panel.
         div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(th.space("2"))
+            .gap(th.space("1-5"))
+            .h(th.size("control-sm"))
+            .pl(th.space("2"))
+            .pr(th.space("2-5"))
+            .rounded(th.comp_px("input", "radius-sm"))
+            .bg(th.comp_color("input", "bg"))
+            .border(th.border_width("thin"))
+            .border_color(if scrubbing {
+                th.comp_color("input", "border-focus")
+            } else {
+                th.comp_color("input", "border")
+            })
             .child(
                 div()
                     .id(gpui::ElementId::Name(format!("scrub-{key}").into()))
-                    .w(th.space("20"))
                     .flex_none()
                     .t(th, "caption")
                     .text_color(if scrubbing {
@@ -1079,19 +1116,9 @@ impl Studio {
             .child(
                 div()
                     .flex_1()
-                    .flex()
-                    .items_center()
-                    .h(th.size("control-sm"))
-                    .px(th.space("2-5"))
-                    .rounded(th.comp_px("input", "radius-sm"))
-                    .bg(th.comp_color("input", "bg"))
-                    .border(th.border_width("thin"))
-                    .border_color(if scrubbing {
-                        th.comp_color("input", "border-focus")
-                    } else {
-                        th.comp_color("input", "border")
-                    })
+                    .min_w_0()
                     .t(th, "body-sm")
+                    .font_features(th.features("numeric"))
                     .text_color(if token {
                         th.color("accent")
                     } else if value.is_empty() {
@@ -1103,6 +1130,39 @@ impl Studio {
                     .child(if value.is_empty() { computed } else { value }),
             )
             .into_any_element()
+    }
+
+    /// Block, row or column: how a frame lays out its children, as one segmented control.
+    fn flow(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
+        let get = |k: &str| {
+            StyleKey::from_css_name(k)
+                .and_then(|k| n.style.get_css(k, &Braces))
+                .unwrap_or_default()
+        };
+        let selected = match (get("display").as_str(), get("flex-direction").as_str()) {
+            ("flex", d) if d.starts_with("column") => 2,
+            ("flex", _) => 1,
+            _ => 0,
+        };
+        let this = cx.entity().downgrade();
+        ui::tabs(
+            &self.th,
+            &self.motion,
+            "flow",
+            &["Block", "Row", "Column"],
+            selected,
+            move |i, _, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    let props: &[(&str, &str)] = match i {
+                        0 => &[("display", "block")],
+                        1 => &[("display", "flex"), ("flex-direction", "row")],
+                        _ => &[("display", "flex"), ("flex-direction", "column")],
+                    };
+                    s.set_styles("Change layout", props, cx);
+                });
+            },
+        )
+        .into_any_element()
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1220,48 +1280,69 @@ impl Studio {
                     ui::section(
                         th,
                         "Layout",
-                        vec![
-                            self.field(
-                                "Width",
-                                "width",
-                                1.0,
-                                css(&n, "width"),
-                                computed("width"),
-                                cx,
-                            ),
-                            self.field(
-                                "Height",
-                                "height",
-                                1.0,
-                                css(&n, "height"),
-                                computed("height"),
-                                cx,
-                            ),
-                            self.field(
-                                "Direction",
-                                "flex-direction",
-                                0.0,
-                                css(&n, "flex-direction"),
-                                computed("flex-direction"),
-                                cx,
-                            ),
-                            self.field(
-                                "Gap",
-                                "row-gap",
-                                1.0,
-                                css(&n, "row-gap"),
-                                computed("row-gap"),
-                                cx,
-                            ),
-                            self.field(
-                                "Padding",
-                                "padding",
-                                1.0,
-                                css(&n, "padding"),
-                                computed("padding"),
-                                cx,
-                            ),
-                        ],
+                        if matches!(n.kind, NodeKind::Text { .. }) {
+                            vec![ui::pair(
+                                th,
+                                self.field(
+                                    "W",
+                                    "width",
+                                    1.0,
+                                    css(&n, "width"),
+                                    computed("width"),
+                                    cx,
+                                ),
+                                self.field(
+                                    "H",
+                                    "height",
+                                    1.0,
+                                    css(&n, "height"),
+                                    computed("height"),
+                                    cx,
+                                ),
+                            )]
+                        } else {
+                            vec![
+                                ui::pair(
+                                    th,
+                                    self.field(
+                                        "W",
+                                        "width",
+                                        1.0,
+                                        css(&n, "width"),
+                                        computed("width"),
+                                        cx,
+                                    ),
+                                    self.field(
+                                        "H",
+                                        "height",
+                                        1.0,
+                                        css(&n, "height"),
+                                        computed("height"),
+                                        cx,
+                                    ),
+                                ),
+                                ui::pair(
+                                    th,
+                                    self.field(
+                                        "Gap",
+                                        "row-gap",
+                                        1.0,
+                                        css(&n, "row-gap"),
+                                        computed("row-gap"),
+                                        cx,
+                                    ),
+                                    self.field(
+                                        "Pad",
+                                        "padding",
+                                        1.0,
+                                        css(&n, "padding"),
+                                        computed("padding"),
+                                        cx,
+                                    ),
+                                ),
+                                self.flow(&n, cx),
+                            ]
+                        },
                     )
                     .into_any_element(),
                 );
@@ -1276,34 +1357,27 @@ impl Studio {
                         th,
                         "Appearance",
                         vec![
-                            self.field(
-                                "Radius",
-                                "border-radius",
-                                1.0,
-                                css(&n, "border-radius"),
-                                computed("border-radius"),
-                                cx,
-                            ),
-                            self.field(
-                                "Opacity",
-                                "opacity",
-                                0.01,
-                                css(&n, "opacity"),
-                                computed("opacity"),
-                                cx,
+                            ui::pair(
+                                th,
+                                self.field(
+                                    "Radius",
+                                    "border-radius",
+                                    1.0,
+                                    css(&n, "border-radius"),
+                                    computed("border-radius"),
+                                    cx,
+                                ),
+                                self.field(
+                                    "Opacity",
+                                    "opacity",
+                                    0.01,
+                                    css(&n, "opacity"),
+                                    computed("opacity"),
+                                    cx,
+                                ),
                             ),
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(th.space("2"))
-                                .child(
-                                    div()
-                                        .w(th.space("20"))
-                                        .flex_none()
-                                        .t(th, "caption")
-                                        .text_color(th.color("text-tertiary"))
-                                        .child("Fill"),
-                                )
                                 .child(
                                     div()
                                         .flex_1()
@@ -1316,6 +1390,12 @@ impl Studio {
                                         .bg(th.comp_color("input", "bg"))
                                         .border(th.border_width("thin"))
                                         .border_color(th.comp_color("input", "border"))
+                                        .child(
+                                            div()
+                                                .t(th, "caption")
+                                                .text_color(th.color("text-tertiary"))
+                                                .child("Fill"),
+                                        )
                                         .when_some(swatch, |d, f| {
                                             d.child(ui::color_swatch(
                                                 th,
@@ -1359,37 +1439,43 @@ impl Studio {
                             th,
                             "Text",
                             vec![
-                                self.field(
-                                    "Size",
-                                    "font-size",
-                                    1.0,
-                                    css(&n, "font-size"),
-                                    computed("font-size"),
-                                    cx,
+                                ui::pair(
+                                    th,
+                                    self.field(
+                                        "Size",
+                                        "font-size",
+                                        1.0,
+                                        css(&n, "font-size"),
+                                        computed("font-size"),
+                                        cx,
+                                    ),
+                                    self.field(
+                                        "Weight",
+                                        "font-weight",
+                                        100.0,
+                                        css(&n, "font-weight"),
+                                        computed("font-weight"),
+                                        cx,
+                                    ),
                                 ),
-                                self.field(
-                                    "Weight",
-                                    "font-weight",
-                                    100.0,
-                                    css(&n, "font-weight"),
-                                    computed("font-weight"),
-                                    cx,
-                                ),
-                                self.field(
-                                    "Line height",
-                                    "line-height",
-                                    0.05,
-                                    css(&n, "line-height"),
-                                    computed("line-height"),
-                                    cx,
-                                ),
-                                self.field(
-                                    "Colour",
-                                    "color",
-                                    0.0,
-                                    css(&n, "color"),
-                                    computed("color"),
-                                    cx,
+                                ui::pair(
+                                    th,
+                                    self.field(
+                                        "Line",
+                                        "line-height",
+                                        0.05,
+                                        css(&n, "line-height"),
+                                        computed("line-height"),
+                                        cx,
+                                    ),
+                                    self.field(
+                                        "Colour",
+                                        "color",
+                                        0.0,
+                                        css(&n, "color"),
+                                        computed("color"),
+                                        cx,
+                                    ),
                                 ),
                             ],
                         )

@@ -229,6 +229,16 @@ pub fn section(th: &Theme, title: &'static str, body: Vec<AnyElement>) -> Div {
         .children(body)
 }
 
+/// Two fields side by side on equal columns, for values that come in pairs (W and H, gap and padding).
+pub fn pair(th: &Theme, a: AnyElement, b: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .gap(th.space("2"))
+        .child(a)
+        .child(b)
+        .into_any_element()
+}
+
 /// `.n-kbd`: a key hint.
 pub fn kbd(th: &Theme, keys: &'static str) -> Div {
     div()

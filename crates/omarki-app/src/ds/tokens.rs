@@ -235,6 +235,23 @@ impl Theme {
     }
 
     /// Any token by path, e.g. `motion.ease.out`.
+    /// A `font.features.*` token, `"tnum" 1, "zero" 0` in CSS, as GPUI font features.
+    pub fn features(&self, name: &str) -> gpui::FontFeatures {
+        let Tok::Text(t) = self.lookup(&format!("font.features.{name}")) else {
+            return gpui::FontFeatures::default();
+        };
+        let list = t
+            .split(',')
+            .filter_map(|f| {
+                let mut it = f.split_whitespace();
+                let tag = it.next()?.trim_matches('"').to_string();
+                let on = it.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+                (tag.len() == 4).then_some((tag, on))
+            })
+            .collect();
+        gpui::FontFeatures(std::sync::Arc::new(list))
+    }
+
     pub fn token(&self, path: &str) -> Tok {
         self.lookup(path)
     }
@@ -366,6 +383,12 @@ mod tests {
                 t.text(name);
             }
         }
+    }
+
+    #[test]
+    fn numeric_features_come_from_the_token() {
+        let f = Theme::new(Mode::Dark).features("numeric");
+        assert_eq!(*f.0, vec![("tnum".to_string(), 1), ("zero".to_string(), 0)]);
     }
 
     #[test]
