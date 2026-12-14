@@ -19,7 +19,11 @@ pub fn sample() -> (Doc, NodeId, String) {
     let op = build::insert(&doc, None, None, vec![page]);
     doc.apply(&op).expect("page");
     let html = include_str!("../assets/sample.html");
-    let op = omarki_html::from_html(html, &doc).into_op(&doc, Some(pid), None);
+    let r = omarki_html::from_html(html, &doc);
+    for op in r.setup_ops(&doc) {
+        doc.apply(&op).expect("sample tokens apply");
+    }
+    let op = r.into_op(&doc, Some(pid), None);
     doc.apply(&op).expect("sample imports");
     (doc, pid, "Fieldnote landing".into())
 }

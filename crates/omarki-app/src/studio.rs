@@ -49,6 +49,11 @@ actions!(
         ToolFrame,
         ToolText,
         ToolHand,
+        Copy,
+        Cut,
+        Paste,
+        Duplicate,
+        SelectAll,
     ]
 );
 
@@ -75,6 +80,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f", ToolFrame, Some("Studio")),
         KeyBinding::new("t", ToolText, Some("Studio")),
         KeyBinding::new("h", ToolHand, Some("Studio")),
+        KeyBinding::new("ctrl-c", Copy, Some("Studio")),
+        KeyBinding::new("ctrl-x", Cut, Some("Studio")),
+        KeyBinding::new("ctrl-v", Paste, Some("Studio")),
+        KeyBinding::new("ctrl-d", Duplicate, Some("Studio")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("Studio")),
     ]);
 }
 
@@ -151,6 +161,8 @@ pub struct Studio {
     _relayout: Option<Task<()>>,
     layout_ms: f32,
     selected: Option<NodeId>,
+    /// The rest of a multi-selection, in the order it was picked. `selected` is the primary.
+    also: Vec<NodeId>,
     hovered: Option<NodeId>,
     zoom: f32,
     pan: Point<Pixels>,
@@ -180,6 +192,9 @@ struct FieldEdit {
     step: f32,
     line: LineEdit,
     error: bool,
+    /// Arrow-key nudges share one open transaction and the value they reached, so a held key is
+    /// one undo step.
+    nudge: Option<(TxnId, String)>,
 }
 
 /// How a frame lays out its children, as the layers panel shows it.
@@ -207,6 +222,43 @@ fn kind_icon(n: &Node) -> &'static str {
         NodeKind::Vector { .. } => "vector",
         _ => arrangement(n),
     }
+}
+
+/// Between copied layers on the clipboard, so several paste back as siblings.
+const CLIP_SEPARATOR: &str = "\n<!-- omarki:next -->\n";
+
+/// Clipboard text as groups of nodes to insert: one per copied layer, an imported HTML fragment,
+/// or a text layer for plain text.
+fn clipboard_groups(doc: &Doc, text: &str) -> (Vec<Op>, Vec<Vec<Node>>) {
+    let text = text.trim();
+    if text.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    if !text.starts_with('<') {
+        let line: String = text.chars().take(2000).collect();
+        return (
+            Vec::new(),
+            vec![vec![Node::new(
+                NodeKind::Text {
+                    runs: vec![omarki_core::TextRun::plain(line)],
+                },
+                "Text",
+            )]],
+        );
+    }
+    let mut setup: Vec<Op> = Vec::new();
+    let mut groups = Vec::new();
+    for part in text.split(CLIP_SEPARATOR.trim()) {
+        let r = omarki_html::from_html(part, doc);
+        // Tokens a pasted page defines come with it, once, unless the doc already has them.
+        for op in r.setup_ops(doc) {
+            if !setup.contains(&op) {
+                setup.push(op);
+            }
+        }
+        groups.push(r.nodes);
+    }
+    (setup, groups)
 }
 
 fn kind_label(n: &Node) -> &'static str {
@@ -286,6 +338,7 @@ impl Studio {
             _relayout: None,
             layout_ms: 0.0,
             selected: None,
+            also: Vec::new(),
             hovered: None,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
@@ -374,6 +427,10 @@ impl Studio {
     }
 
     fn select(&mut self, id: Option<NodeId>, cx: &mut Context<Self>) {
+        if !self.also.is_empty() {
+            self.also.clear();
+            cx.notify();
+        }
         if self.selected != id {
             self.selected = id;
             if let Some(id) = id {
@@ -390,6 +447,153 @@ impl Studio {
             }
             cx.notify();
         }
+    }
+
+    /// Shift-click: adds `id` to the selection as the new primary, or takes it out.
+    fn toggle(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.selected == Some(id) {
+            let next = self.also.pop();
+            let rest = std::mem::take(&mut self.also);
+            self.select(next, cx);
+            self.also = rest;
+        } else if let Some(i) = self.also.iter().position(|a| *a == id) {
+            self.also.remove(i);
+        } else {
+            let rest: Vec<NodeId> = self.also.iter().copied().chain(self.selected).collect();
+            self.select(Some(id), cx);
+            self.also = rest;
+        }
+        cx.notify();
+    }
+
+    /// Every selected layer that still exists, primary first, without any that sit inside another.
+    fn selection(&self) -> Vec<NodeId> {
+        let doc = self.doc();
+        let all: Vec<NodeId> = self
+            .selected
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .filter(|id| doc.node(*id).is_some())
+            .collect();
+        all.iter()
+            .copied()
+            .filter(|id| !doc.ancestors(*id).iter().any(|a| all.contains(a)))
+            .collect()
+    }
+
+    /// Inserts each group of nodes as a sibling run under `parent` from `index`, in one undo step,
+    /// and selects the new roots.
+    fn insert_groups(
+        &mut self,
+        label: &str,
+        setup: Vec<Op>,
+        groups: Vec<Vec<Node>>,
+        parent: NodeId,
+        index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let groups: Vec<Vec<Node>> = groups.into_iter().filter(|g| !g.is_empty()).collect();
+        if groups.is_empty() {
+            return;
+        }
+        let txn = self.editor.begin(self.me.clone(), label.to_string());
+        for op in setup {
+            let _ = self.editor.apply(txn, op);
+        }
+        let mut roots = Vec::new();
+        for (i, nodes) in groups.into_iter().enumerate() {
+            let root = nodes[0].id;
+            let op = build::insert(&self.editor.doc, Some(parent), index.map(|x| x + i), nodes);
+            if self.editor.apply(txn, op).is_ok() {
+                roots.push(root);
+            }
+        }
+        if roots.is_empty() || self.editor.commit(txn).is_err() {
+            let _ = self.editor.rollback(txn);
+            return;
+        }
+        self.changed(cx);
+        let last = roots.pop();
+        self.select(last, cx);
+        self.also = roots;
+    }
+
+    /// Where pasted or duplicated layers go: right after the primary selection, else at the end of the page.
+    fn insertion_point(&self) -> (NodeId, Option<usize>) {
+        let doc = self.doc();
+        self.selected
+            .and_then(|id| {
+                let parent = doc.node(id)?.parent?;
+                let i = doc.children(Some(parent)).iter().position(|c| *c == id)?;
+                Some((parent, Some(i + 1)))
+            })
+            .unwrap_or((self.page, None))
+    }
+
+    /// The selection as standalone HTML that re-imports losslessly here and reads in any browser.
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let opts = omarki_html::ExportOptions {
+            keep_ids: true,
+            ..Default::default()
+        };
+        let parts: Vec<String> = self
+            .selection()
+            .into_iter()
+            .filter_map(|id| omarki_html::to_html(self.doc(), id, &opts).map(|b| b.html))
+            .collect();
+        if !parts.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(parts.join(CLIP_SEPARATOR)));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, w, cx);
+        self.delete(&Delete, w, cx);
+    }
+
+    /// HTML from anywhere (this app, a browser, an editor) imports as layers; plain text becomes a text layer.
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        let (setup, groups) = clipboard_groups(self.doc(), &text);
+        let (parent, index) = self.insertion_point();
+        self.insert_groups("Paste", setup, groups, parent, index, cx);
+    }
+
+    fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
+        let sel = self.selection();
+        let Some(&last) = sel.last() else { return };
+        let groups = sel
+            .iter()
+            .map(|id| build::clone_subtree(self.doc(), *id))
+            .collect();
+        let doc = self.doc();
+        let (parent, index) = doc
+            .node(last)
+            .and_then(|n| n.parent)
+            .map(|p| {
+                let i = doc.children(Some(p)).iter().position(|c| *c == last);
+                (p, i.map(|i| i + 1))
+            })
+            .unwrap_or((self.page, None));
+        self.insert_groups("Duplicate", Vec::new(), groups, parent, index, cx);
+    }
+
+    /// Selects every sibling of the primary selection, or every top-level layer.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let parent = self
+            .selected
+            .and_then(|id| self.doc().node(id))
+            .and_then(|n| n.parent)
+            .unwrap_or(self.page);
+        let mut kids = self.doc().children(Some(parent));
+        let Some(first) = (!kids.is_empty()).then(|| kids.remove(0)) else {
+            return;
+        };
+        self.select(Some(first), cx);
+        self.also = kids;
+        cx.notify();
     }
 
     fn row_index(&self) -> Option<usize> {
@@ -548,9 +752,12 @@ impl Studio {
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let sel = self.selection();
+        let Some(&id) = sel.first() else { return };
         let parent = self.doc().node(id).and_then(|n| n.parent);
-        self.edit("Delete", vec![Op::Delete { id }], cx);
+        let ops = sel.into_iter().map(|id| Op::Delete { id }).collect();
+        self.edit("Delete", ops, cx);
+        self.also.clear();
         self.selected = parent.filter(|p| *p != self.page);
     }
 
@@ -903,6 +1110,12 @@ impl Studio {
             _ => {
                 let hit = canvas::hit(&layout, x, y)
                     .filter(|id| Some(*id) != layout.boxes.first().map(|b| b.source));
+                if e.modifiers.shift
+                    && let Some(id) = hit
+                {
+                    self.toggle(id, cx);
+                    return;
+                }
                 self.select(hit, cx);
                 if e.click_count >= 2
                     && let Some(id) = hit
@@ -1023,28 +1236,27 @@ impl Studio {
     }
 
     /// Sets several properties on the selection as one undoable step.
-    fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.selected else {
-            return false;
-        };
-        let Some(current) = self.doc().node(id).map(|n| n.style.clone()) else {
-            return false;
-        };
+    /// The op that sets `props` on the primary selection, or `None` if a value does not parse.
+    fn style_op(&self, props: &[(&str, &str)]) -> Option<Op> {
+        let id = self.selected?;
+        let current = &self.doc().node(id)?.style;
         let mut style = Style::default();
         for (k, v) in props {
-            let Some((k, v)) = props::set(&current, k, v) else {
-                return false;
-            };
-            if style.apply_css(k, &v, &Braces).is_err() {
-                return false;
-            }
+            let (k, v) = props::set(current, k, v)?;
+            style.apply_css(k, &v, &Braces).ok()?;
         }
-        let txn = self.editor.begin(self.me.clone(), label.to_string());
-        let op = Op::SetStyle {
+        Some(Op::SetStyle {
             id,
             mode: None,
             patch: StylePatch::set(style),
+        })
+    }
+
+    fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) -> bool {
+        let Some(op) = self.style_op(props) else {
+            return false;
         };
+        let txn = self.editor.begin(self.me.clone(), label.to_string());
         let ok = self.editor.apply(txn, op).is_ok();
         if ok {
             let _ = self.editor.commit(txn);
@@ -1068,12 +1280,21 @@ impl Studio {
             step,
             line: LineEdit::new(text),
             error: false,
+            nudge: None,
         });
         window.focus(&self.edit_focus, cx);
         cx.notify();
     }
 
+    fn close_nudge(&mut self, cx: &mut Context<Self>) {
+        if let Some((txn, _)) = self.edit.as_mut().and_then(|e| e.nudge.take()) {
+            let _ = self.editor.commit(txn);
+            self.changed(cx);
+        }
+    }
+
     fn edit_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_nudge(cx);
         self.edit = None;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1083,6 +1304,10 @@ impl Studio {
     fn edit_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = &self.edit else { return };
         let (key, text) = (e.key, e.line.text.trim().to_string());
+        if e.nudge.as_ref().is_some_and(|(_, v)| *v == text) {
+            return self.edit_end(window, cx);
+        }
+        self.close_nudge(cx);
         let ok = if text.is_empty() && StyleKey::from_css_name(key).is_none() {
             self.set_styles(&format!("Clear {key}"), &[(key, "0px")], cx)
         } else if text.is_empty() {
@@ -1137,10 +1362,20 @@ impl Studio {
             Outcome::Nudge(n) if edit.step > 0.0 => {
                 let next = nudge_css(&edit.line.text, n * edit.step);
                 let key = edit.key;
-                if self.set_styles(&format!("Change {key}"), &[(key, &next)], cx)
-                    && let Some(edit) = &mut self.edit
-                {
-                    edit.line = LineEdit::new(&next);
+                let open = edit.nudge.as_ref().map(|(t, _)| *t);
+                if let Some(op) = self.style_op(&[(key, &next)]) {
+                    let txn = open.unwrap_or_else(|| {
+                        self.editor.begin(self.me.clone(), format!("Change {key}"))
+                    });
+                    if self.editor.apply(txn, op).is_ok() {
+                        if let Some(edit) = &mut self.edit {
+                            edit.line = LineEdit::new(&next);
+                            edit.nudge = Some((txn, next));
+                        }
+                        self.changed(cx);
+                    } else if open.is_none() {
+                        let _ = self.editor.rollback(txn);
+                    }
                 }
                 cx.notify();
             }
@@ -1457,6 +1692,7 @@ impl Studio {
         let rows = self.rows.clone();
         let count = rows.len();
         let selected = self.selected;
+        let also = self.also.clone();
         let hovered = self.hovered;
         let collapsed = self.collapsed.clone();
         let th2 = self.th.clone();
@@ -1504,7 +1740,7 @@ impl Studio {
                             range
                                 .map(|i| {
                                     let r = &rows[i];
-                                    let on = selected == Some(r.id);
+                                    let on = selected == Some(r.id) || also.contains(&r.id);
                                     let hot = hovered == Some(r.id);
                                     let id = r.id;
                                     let open = !collapsed.contains(&r.id);
@@ -1541,6 +1777,10 @@ impl Studio {
                                         })
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                            if e.modifiers().shift {
+                                                s.toggle(id, cx);
+                                                return;
+                                            }
                                             s.select(Some(id), cx);
                                             if e.click_count() >= 2 {
                                                 s.rename_start(id, w, cx);
@@ -1829,6 +2069,87 @@ impl Studio {
             .into_any_element()
     }
 
+    /// While a colour field is being typed in: the document's colour tokens that match what is
+    /// typed, each with its swatch. Picking one writes a `{token}` reference.
+    fn token_list(&self, key: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = self.edit.as_ref().filter(|e| e.key == key)?;
+        let typed = e
+            .line
+            .text
+            .trim()
+            .trim_start_matches('{')
+            .trim_end_matches('}');
+        let typed = if e.line.all { "" } else { typed };
+        let tokens = &self.doc().tokens;
+        let modes = omarki_core::ActiveModes::new();
+        let hits: Vec<(String, gpui::Hsla)> = tokens
+            .paths()
+            .into_iter()
+            .filter(|p| {
+                tokens
+                    .get(p)
+                    .is_some_and(|(_, d)| d.ty == omarki_core::TokenType::Color)
+            })
+            .filter(|p| p.contains(typed))
+            .filter_map(|p| {
+                let c = tokens.resolve_color(&p, &modes)?;
+                Some((p, canvas::hsla(c)))
+            })
+            .take(8)
+            .collect();
+        if hits.is_empty() {
+            return None;
+        }
+        let th = &self.th;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .p(th.comp_px("menu", "padding"))
+                .rounded(th.comp_px("menu", "radius"))
+                .bg(th.comp_color("menu", "bg"))
+                .border(th.border_width("thin"))
+                .border_color(th.comp_color("menu", "border"))
+                .children(hits.into_iter().enumerate().map(|(i, (path, c))| {
+                    let rid: SharedString = format!("tok-{key}-{i}").into();
+                    let hot = self.motion.is_hot(&rid);
+                    let value = format!("{{{path}}}");
+                    let el = div()
+                        .id(gpui::ElementId::Name(rid.clone()))
+                        .flex()
+                        .items_center()
+                        .gap(th.space("2"))
+                        .h(th.size("control-sm"))
+                        .px(th.space("2"))
+                        .rounded(th.comp_px("menu", "item-radius"))
+                        .cursor_pointer()
+                        .t(th, "body-sm")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _: &MouseDownEvent, w, cx| {
+                                s.close_nudge(cx);
+                                s.set_styles(&format!("Use {value}"), &[(key, &value)], cx);
+                                s.edit_end(w, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(ui::color_swatch(th, c, th.size("icon-sm")))
+                        .child(div().truncate().child(path));
+                    let (bg, fg) = if hot {
+                        (
+                            th.comp_color("menu", "item-bg-hover"),
+                            th.color("text-primary"),
+                        )
+                    } else {
+                        (gpui::transparent_black(), th.color("text-secondary"))
+                    };
+                    self.motion
+                        .style(self.motion.hoverable(el, rid.clone()), rid, bg, Some(fg))
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Block, row or column: how a frame lays out its children, as one segmented control.
     fn flow(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
         let get = |k: &str| {
@@ -1957,14 +2278,20 @@ impl Studio {
                                     div()
                                         .t(th, "caption")
                                         .text_color(th.color("text-tertiary"))
-                                        .child(match &bx {
-                                            Some(b) => format!(
-                                                "{} · {} × {}",
-                                                kind_label(&n),
-                                                b.w.round(),
-                                                b.h.round()
-                                            ),
-                                            None => kind_label(&n).to_string(),
+                                        .child({
+                                            let base = match &bx {
+                                                Some(b) => format!(
+                                                    "{} · {} × {}",
+                                                    kind_label(&n),
+                                                    b.w.round(),
+                                                    b.h.round()
+                                                ),
+                                                None => kind_label(&n).to_string(),
+                                            };
+                                            match self.also.len() {
+                                                0 => base,
+                                                k => format!("{base} · {} selected", k + 1),
+                                            }
                                         }),
                                 ),
                         )
@@ -2063,7 +2390,7 @@ impl Studio {
                     ui::section(
                         th,
                         "Appearance",
-                        vec![
+                        [
                             ui::pair(
                                 th,
                                 self.field(
@@ -2097,7 +2424,10 @@ impl Studio {
                                 }),
                                 cx,
                             ),
-                        ],
+                        ]
+                        .into_iter()
+                        .chain(self.token_list("background", cx))
+                        .collect(),
                     )
                     .into_any_element(),
                 );
@@ -2147,7 +2477,10 @@ impl Studio {
                                         cx,
                                     ),
                                 ),
-                            ],
+                            ]
+                            .into_iter()
+                            .chain(self.token_list("color", cx))
+                            .collect(),
                         )
                         .into_any_element(),
                     );
@@ -2216,6 +2549,7 @@ impl Render for Studio {
         let (sel, hov, chrome) = (self.selected, self.hovered, self.chrome);
         let overlay = canvas::Overlay {
             selected: sel,
+            also: self.also.as_slice().into(),
             hovered: hov,
             drop: self
                 .drag
@@ -2269,7 +2603,7 @@ impl Render for Studio {
                     },
                     move |b, _, window, cx| {
                         if let Some(l) = &layout {
-                            canvas::paint(l, view, b, overlay, chrome, window, cx);
+                            canvas::paint(l, view, b, overlay.clone(), chrome, window, cx);
                         }
                     },
                 )
@@ -2293,6 +2627,11 @@ impl Render for Studio {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_parent))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
@@ -2353,5 +2692,40 @@ mod tests {
         assert_eq!(nudge_css("88px 48px 72px", 2.0), "90px 50px 74px");
         assert_eq!(nudge_css("12px", -20.0), "0px");
         assert_eq!(nudge_css("0.92", 0.03), "0.95");
+    }
+
+    #[test]
+    fn copied_layers_paste_back_as_siblings_with_fresh_ids() {
+        let (doc, page, _) = crate::sample();
+        let pick = |name: &str| doc.nodes().find(|n| n.name == name).unwrap().id;
+        let (cta, ghost) = (pick("cta"), pick("ghost"));
+        let opts = omarki_html::ExportOptions {
+            keep_ids: true,
+            ..Default::default()
+        };
+        let clip = [cta, ghost]
+            .map(|id| omarki_html::to_html(&doc, id, &opts).unwrap().html)
+            .join(super::CLIP_SEPARATOR);
+        let (_, groups) = super::clipboard_groups(&doc, &clip);
+        assert_eq!(groups.len(), 2, "one group per copied layer");
+        let root = &groups[0][0];
+        assert_eq!(root.name, "cta");
+        assert_ne!(root.id, cta, "ids already in the doc are never reused");
+        let mut doc = doc;
+        let op = omarki_core::build::insert(&doc, Some(page), None, groups[0].clone());
+        doc.apply(&op).expect("pasted layer applies");
+        let back = doc.node(root.id).unwrap();
+        let old = doc.node(cta).unwrap();
+        assert_eq!(back.style, old.style, "styles survive the trip");
+    }
+
+    #[test]
+    fn plain_text_pastes_as_a_text_layer() {
+        let (doc, _, _) = crate::sample();
+        let (_, g) = super::clipboard_groups(&doc, "  hello there ");
+        assert!(
+            matches!(&g[0][0].kind, omarki_core::NodeKind::Text { runs } if runs[0].text == "hello there")
+        );
+        assert!(super::clipboard_groups(&doc, "   ").1.is_empty());
     }
 }

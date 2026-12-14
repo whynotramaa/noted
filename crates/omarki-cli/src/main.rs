@@ -272,24 +272,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for w in &r.warnings {
                 eprintln!("warning: {w}");
             }
-            let mut ops: Vec<omarki_core::Op> = r
-                .tokens
-                .collections
-                .iter()
-                .filter(|(n, _)| !ed.doc.tokens.collections.contains_key(*n))
-                .map(|(n, c)| omarki_core::Op::SetCollection {
-                    name: n.clone(),
-                    collection: Some(c.clone()),
-                })
-                .collect();
-            ops.extend(
-                r.breakpoints
-                    .iter()
-                    .map(|(n, w)| omarki_core::Op::SetBreakpoint {
-                        name: n.clone(),
-                        max_width: Some(*w),
-                    }),
-            );
+            let mut ops = r.setup_ops(&ed.doc);
             let count = r.nodes.len();
             ops.push(r.into_op(&ed.doc, parent, None));
             ed.transact(Author::human("cli"), "import html", ops)

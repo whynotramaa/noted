@@ -23,6 +23,30 @@ pub struct ImportResult {
 
 impl ImportResult {
     /// The op that inserts this subtree under `parent` at `index`.
+    /// What has to land before the nodes: token collections and breakpoints the doc lacks.
+    pub fn setup_ops(&self, doc: &Doc) -> Vec<Op> {
+        let mut ops: Vec<Op> = self
+            .tokens
+            .collections
+            .iter()
+            .filter(|(n, _)| !doc.tokens.collections.contains_key(*n))
+            .map(|(n, c)| Op::SetCollection {
+                name: n.clone(),
+                collection: Some(c.clone()),
+            })
+            .collect();
+        ops.extend(
+            self.breakpoints
+                .iter()
+                .filter(|(n, _)| !doc.breakpoints.contains_key(*n))
+                .map(|(n, w)| Op::SetBreakpoint {
+                    name: n.clone(),
+                    max_width: Some(*w),
+                }),
+        );
+        ops
+    }
+
     pub fn into_op(mut self, doc: &Doc, parent: Option<NodeId>, index: Option<usize>) -> Op {
         if let Some(root) = self.nodes.first_mut()
             && parent.is_none()

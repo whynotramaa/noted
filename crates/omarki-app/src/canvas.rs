@@ -271,9 +271,11 @@ fn intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// Everything drawn over the design: selection, hover, a move's drop target, a text caret.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Overlay {
     pub selected: Option<NodeId>,
+    /// The rest of a multi-selection: outlined, without handles.
+    pub also: std::rc::Rc<[NodeId]>,
     pub hovered: Option<NodeId>,
     pub drop: Option<(NodeId, [f32; 4])>,
     /// Node being typed into, the caret's byte offset, and whether all of it is selected.
@@ -291,6 +293,7 @@ pub fn paint(
 ) {
     let Overlay {
         selected,
+        also,
         hovered,
         drop,
         caret,
@@ -358,7 +361,7 @@ pub fn paint(
 
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         if let Some(b) = hovered
-            .filter(|h| Some(*h) != selected)
+            .filter(|h| Some(*h) != selected && !also.contains(h))
             .and_then(|h| layout.by_source(h))
         {
             window.paint_quad(quad(
@@ -366,6 +369,16 @@ pub fn paint(
                 px(0.),
                 gpui::transparent_black(),
                 chrome.hover_w,
+                chrome.select,
+                BorderStyle::Solid,
+            ));
+        }
+        for b in also.iter().filter_map(|s| layout.by_source(*s)) {
+            window.paint_quad(quad(
+                view.rect(b),
+                px(0.),
+                gpui::transparent_black(),
+                chrome.select_w,
                 chrome.select,
                 BorderStyle::Solid,
             ));
