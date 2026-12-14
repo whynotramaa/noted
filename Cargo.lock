@@ -4017,6 +4017,7 @@ dependencies = [
  "omarki-core",
  "omarki-html",
  "omarki-layout",
+ "omarki-store",
  "omarki-sync",
  "serde_json",
 ]

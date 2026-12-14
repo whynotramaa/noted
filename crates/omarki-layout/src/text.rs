@@ -10,6 +10,12 @@ pub trait TextMeasurer {
         max_width: Option<f32>,
     ) -> (f32, f32);
 
+    /// `line-height: normal` at this size. Browsers take it from the font's metrics; the default
+    /// is the common 1.2 estimate.
+    fn normal_line_height(&self, font_size: f32) -> f32 {
+        font_size * 1.2
+    }
+
     /// Byte offsets where lines after the first start when `text` wraps at `max_width`. Must
     /// agree with `measure`. The default reports none, and painters then keep one line per paragraph.
     fn breaks(

@@ -82,6 +82,7 @@ pub fn token_modes(modes: &[String]) -> ActiveModes {
 
 struct Ctx<'a> {
     doc: &'a Doc,
+    measurer: &'a dyn TextMeasurer,
     modes: Vec<String>,
     tmodes: ActiveModes,
     paint: bool,
@@ -308,9 +309,10 @@ fn text_ctx(n: &RNode, style: &Style, inherited: &Inherit, cx: &Ctx) -> Option<T
     let line_height = match style.line_height.as_ref() {
         Some(Value::Literal(LineHeight::Number(m))) => font_size * m,
         Some(Value::Literal(LineHeight::Length(d))) => d.px().unwrap_or(font_size * 1.2),
-        Some(Value::Literal(LineHeight::Normal)) | None => {
-            inherited.line_height.unwrap_or(1.2) * font_size
-        }
+        Some(Value::Literal(LineHeight::Normal)) | None => match inherited.line_height {
+            Some(m) => m * font_size,
+            None => cx.measurer.normal_line_height(font_size),
+        },
         Some(Value::Token(t)) => {
             cx.doc
                 .tokens
@@ -459,6 +461,7 @@ fn layout_inner(
     all.extend(modes.iter().cloned());
     let cx = Ctx {
         doc,
+        measurer,
         tmodes: token_modes(&all),
         modes: all,
         paint,

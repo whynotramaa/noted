@@ -92,6 +92,16 @@ impl GpuiText {
 }
 
 impl TextMeasurer for GpuiText {
+    /// Blink's rule: ascent and descent each rounded to whole pixels, then summed. Blink also
+    /// adds the rounded line gap, which GPUI does not expose; Matter and Season Mix both set it to 0.
+    fn normal_line_height(&self, font_size: f32) -> f32 {
+        let sh = self.shaper();
+        let id = sh.ts.resolve_font(&sh.font);
+        let size = px(font_size);
+        let m = |v: Pixels| f32::from(v).abs().round();
+        m(sh.ts.ascent(id, size)) + m(sh.ts.descent(id, size))
+    }
+
     fn measure(
         &self,
         text: &str,

@@ -15,6 +15,7 @@ serde_json.workspace = true
 [dev-dependencies]
 omarki-agent.workspace = true
 omarki-sync.workspace = true
+omarki-store.workspace = true
 criterion.workspace = true
 
 [[bench]]
