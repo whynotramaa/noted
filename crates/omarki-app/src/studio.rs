@@ -91,6 +91,17 @@ struct Scrub {
     txn: TxnId,
 }
 
+/// A corner drag. `sx`/`sy` are -1 for the left/top edge and 1 for the right/bottom edge.
+struct Resize {
+    node: NodeId,
+    sx: f32,
+    sy: f32,
+    start: Point<Pixels>,
+    w0: f32,
+    h0: f32,
+    txn: TxnId,
+}
+
 struct Row {
     id: NodeId,
     depth: usize,
@@ -125,6 +136,8 @@ pub struct Studio {
     scrub: Option<Scrub>,
     edit: Option<FieldEdit>,
     edit_focus: FocusHandle,
+    resize: Option<Resize>,
+    over_handle: Option<(f32, f32)>,
     text: Arc<GpuiText>,
 }
 
@@ -227,6 +240,8 @@ impl Studio {
             scrub: None,
             edit: None,
             edit_focus: cx.focus_handle(),
+            resize: None,
+            over_handle: None,
             text: Arc::new(GpuiText::new(cx.text_system().clone())),
         };
         s.changed(cx);
@@ -499,8 +514,71 @@ impl Studio {
 
     // ---- canvas input ----
 
+    /// The selection corner under a screen point, with a little slop around the drawn handle.
+    fn handle_at(&self, p: Point<Pixels>) -> Option<(f32, f32)> {
+        let b = self.layout.as_ref()?.by_source(self.selected?)?;
+        let r = self.view().rect(b);
+        let slop = self.chrome.handle_size.max(px(10.));
+        [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)]
+            .into_iter()
+            .find(|(sx, sy)| {
+                let x = if *sx < 0. { r.origin.x } else { r.right() };
+                let y = if *sy < 0. { r.origin.y } else { r.bottom() };
+                (p.x - x).abs() <= slop && (p.y - y).abs() <= slop
+            })
+    }
+
+    fn resize_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(r) = &self.resize else { return };
+        let d = e.position - r.start;
+        let mut w = (r.w0 + r.sx * f32::from(d.x) / self.zoom).round().max(1.);
+        let mut h = (r.h0 + r.sy * f32::from(d.y) / self.zoom).round().max(1.);
+        if e.modifiers.shift && r.w0 > 0. && r.h0 > 0. {
+            let k = (w / r.w0).max(h / r.h0);
+            w = (r.w0 * k).round();
+            h = (r.h0 * k).round();
+        }
+        let mut style = Style::default();
+        let _ = style.apply_css("width", &format!("{w}px"), &Braces);
+        let _ = style.apply_css("height", &format!("{h}px"), &Braces);
+        let op = Op::SetStyle {
+            id: r.node,
+            mode: None,
+            patch: StylePatch::set(style),
+        };
+        if self.editor.apply(r.txn, op).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn resize_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.resize.take() {
+            let _ = self.editor.commit(r.txn);
+            self.changed(cx);
+        }
+    }
+
     fn canvas_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.tool == Tool::Select
+            && e.button == MouseButton::Left
+            && let Some((sx, sy)) = self.handle_at(e.position)
+            && let Some(id) = self.selected
+            && let Some(b) = self.layout.as_ref().and_then(|l| l.by_source(id))
+        {
+            let (w0, h0) = (b.w, b.h);
+            let txn = self.editor.begin(self.me.clone(), "Resize".to_string());
+            self.resize = Some(Resize {
+                node: id,
+                sx,
+                sy,
+                start: e.position,
+                w0,
+                h0,
+                txn,
+            });
+            return;
+        }
         if self.tool == Tool::Hand || e.button == MouseButton::Middle {
             self.drag_pan = Some(e.position);
             return;
@@ -520,6 +598,16 @@ impl Studio {
     }
 
     fn canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.resize.is_some() {
+            return;
+        }
+        let over = (self.tool == Tool::Select)
+            .then(|| self.handle_at(e.position))
+            .flatten();
+        if over != self.over_handle {
+            self.over_handle = over;
+            cx.notify();
+        }
         if let Some(last) = self.drag_pan {
             self.pan += e.position - last;
             self.drag_pan = Some(e.position);
@@ -1710,7 +1798,14 @@ impl Render for Studio {
         let (sel, hov, chrome) = (self.selected, self.hovered, self.chrome);
         let bounds_cell = self.canvas_bounds.clone();
         let entity = cx.entity().downgrade();
+        let corner = self
+            .resize
+            .as_ref()
+            .map(|r| (r.sx, r.sy))
+            .or(self.over_handle);
         let cursor = match self.tool {
+            _ if corner.is_some_and(|(sx, sy)| sx == sy) => CursorStyle::ResizeUpLeftDownRight,
+            _ if corner.is_some() => CursorStyle::ResizeUpRightDownLeft,
             Tool::Hand => CursorStyle::OpenHand,
             Tool::Frame | Tool::Text => CursorStyle::Crosshair,
             Tool::Select => CursorStyle::Arrow,
@@ -1759,12 +1854,16 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &ToolFrame, _, cx| s.set_tool(Tool::Frame, cx)))
             .on_action(cx.listener(|s, _: &ToolText, _, cx| s.set_tool(Tool::Text, cx)))
             .on_action(cx.listener(|s, _: &ToolHand, _, cx| s.set_tool(Tool::Hand, cx)))
-            .on_mouse_move(
-                cx.listener(|s, e: &MouseMoveEvent, _, cx| s.scrub_move(e.position.x, cx)),
-            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                s.scrub_move(e.position.x, cx);
+                s.resize_move(e, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _: &MouseUpEvent, _, cx| s.scrub_end(cx)),
+                cx.listener(|s, _: &MouseUpEvent, _, cx| {
+                    s.scrub_end(cx);
+                    s.resize_end(cx);
+                }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
