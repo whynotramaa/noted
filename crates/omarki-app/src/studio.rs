@@ -9,10 +9,10 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, actions, canvas, div, point, px,
-    uniform_list,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, actions, canvas, div, point,
+    px, uniform_list,
 };
 use omarki_core::{
     Author, Braces, Doc, Editor, Node, NodeId, NodeKind, Op, Style, StyleKey, StylePatch, TxnId,
@@ -22,6 +22,7 @@ use omarki_layout::LayoutResult;
 
 use crate::canvas::{self, Chrome, GpuiText, View};
 use crate::ds::icons::icon;
+use crate::ds::input::{LineEdit, Outcome};
 use crate::ds::motion::Motion;
 use crate::ds::tokens::{Mode, Theme};
 use crate::ds::ui::{self, TextStyled, Variant};
@@ -122,7 +123,17 @@ pub struct Studio {
     rows: Rc<Vec<Row>>,
     focus: FocusHandle,
     scrub: Option<Scrub>,
+    edit: Option<FieldEdit>,
+    edit_focus: FocusHandle,
     text: Arc<GpuiText>,
+}
+
+/// A field being typed into. `error` holds the last rejected value's message until the next key.
+struct FieldEdit {
+    key: &'static str,
+    step: f32,
+    line: LineEdit,
+    error: bool,
 }
 
 fn kind_icon(k: &NodeKind) -> &'static str {
@@ -214,6 +225,8 @@ impl Studio {
             rows: Rc::new(Vec::new()),
             focus,
             scrub: None,
+            edit: None,
+            edit_focus: cx.focus_handle(),
             text: Arc::new(GpuiText::new(cx.text_system().clone())),
         };
         s.changed(cx);
@@ -590,12 +603,14 @@ impl Studio {
     }
 
     /// Sets several properties on the selection as one undoable step.
-    fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+    fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
         let mut style = Style::default();
         for (k, v) in props {
             if style.apply_css(k, v, &Braces).is_err() {
-                return;
+                return false;
             }
         }
         let txn = self.editor.begin(self.me.clone(), label.to_string());
@@ -604,12 +619,106 @@ impl Studio {
             mode: None,
             patch: StylePatch::set(style),
         };
-        if self.editor.apply(txn, op).is_ok() {
+        let ok = self.editor.apply(txn, op).is_ok();
+        if ok {
             let _ = self.editor.commit(txn);
         } else {
             let _ = self.editor.rollback(txn);
         }
         self.changed(cx);
+        ok
+    }
+
+    fn edit_start(
+        &mut self,
+        key: &'static str,
+        step: f32,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit = Some(FieldEdit {
+            key,
+            step,
+            line: LineEdit::new(text),
+            error: false,
+        });
+        window.focus(&self.edit_focus, cx);
+        cx.notify();
+    }
+
+    fn edit_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Commits the typed value. An empty value clears the property back to inherited.
+    fn edit_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = &self.edit else { return };
+        let (key, text) = (e.key, e.line.text.trim().to_string());
+        let ok = if text.is_empty() {
+            self.clear_style(key, cx)
+        } else {
+            self.set_styles(&format!("Change {key}"), &[(key, &text)], cx)
+        };
+        if ok {
+            self.edit_end(window, cx);
+        } else if let Some(e) = &mut self.edit {
+            e.error = true;
+            cx.notify();
+        }
+    }
+
+    fn clear_style(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let (Some(id), Some(k)) = (self.selected, StyleKey::from_css_name(key)) else {
+            return false;
+        };
+        let txn = self.editor.begin(self.me.clone(), format!("Clear {key}"));
+        let op = Op::SetStyle {
+            id,
+            mode: None,
+            patch: StylePatch {
+                set: Box::default(),
+                unset: vec![k],
+            },
+        };
+        let ok = self.editor.apply(txn, op).is_ok();
+        if ok {
+            let _ = self.editor.commit(txn);
+        } else {
+            let _ = self.editor.rollback(txn);
+        }
+        self.changed(cx);
+        ok
+    }
+
+    fn edit_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.edit else { return };
+        let k = &e.keystroke;
+        edit.error = false;
+        match edit.line.key(
+            &k.key,
+            k.key_char.as_deref(),
+            k.modifiers.shift,
+            k.modifiers.control,
+        ) {
+            Outcome::Edit => cx.notify(),
+            Outcome::Commit => self.edit_commit(window, cx),
+            Outcome::Cancel => self.edit_end(window, cx),
+            Outcome::Nudge(n) if edit.step > 0.0 => {
+                let next = nudge_css(&edit.line.text, n * edit.step);
+                let key = edit.key;
+                if self.set_styles(&format!("Change {key}"), &[(key, &next)], cx)
+                    && let Some(edit) = &mut self.edit
+                {
+                    edit.line = LineEdit::new(&next);
+                }
+                cx.notify();
+            }
+            Outcome::Nudge(_) => {}
+        }
+        cx.stop_propagation();
     }
 
     fn scrub_end(&mut self, cx: &mut Context<Self>) {
@@ -1067,12 +1176,82 @@ impl Studio {
     ) -> AnyElement {
         let th = &self.th;
         let scrubbing = self.scrub.as_ref().is_some_and(|s| s.key == key);
+        let editing = self.edit.as_ref().filter(|e| e.key == key);
         let token = value.contains('{');
         let fallback = match key {
             "width" | "height" | "row-gap" | "padding" | "border-radius" | "font-size" => {
                 format!("{computed}px")
             }
             _ => computed.clone(),
+        };
+        let start_text = if value.is_empty() {
+            fallback.clone()
+        } else {
+            value.clone()
+        };
+        let border = match editing {
+            Some(e) if e.error => th.comp_color("input", "border-invalid"),
+            Some(_) => th.comp_color("input", "border-focus"),
+            None if scrubbing => th.comp_color("input", "border-focus"),
+            None => th.comp_color("input", "border"),
+        };
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .t(th, "body-sm")
+            .font_features(th.features("numeric"));
+        let text = match editing {
+            Some(e) => {
+                let (before, after) = e.line.split();
+                let caret = div()
+                    .flex_none()
+                    .w(th.border_width("focus"))
+                    .h(px(th.text("body-sm").line))
+                    .bg(th.comp_color("input", "border-focus"));
+                text.id(gpui::ElementId::Name(format!("edit-{key}").into()))
+                    .track_focus(&self.edit_focus)
+                    .on_key_down(cx.listener(Self::edit_key))
+                    .on_mouse_down_out(cx.listener(|s, _, w, cx| s.edit_commit(w, cx)))
+                    .text_color(th.comp_color("input", "fg"))
+                    .overflow_hidden()
+                    .when(e.line.all, |d| {
+                        d.child(
+                            div()
+                                .rounded(th.radius("xs"))
+                                .bg(th.color("accent-soft"))
+                                .child(e.line.text.clone()),
+                        )
+                    })
+                    .when(!e.line.all, |d| {
+                        d.child(before.to_string())
+                            .child(caret)
+                            .child(after.to_string())
+                    })
+            }
+            None => text
+                .id(gpui::ElementId::Name(format!("value-{key}").into()))
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _: &MouseDownEvent, w, cx| {
+                        s.edit_start(key, step, &start_text, w, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .text_color(if token {
+                    th.color("accent")
+                } else if value.is_empty() {
+                    th.comp_color("input", "placeholder")
+                } else {
+                    th.comp_color("input", "fg")
+                })
+                .child(
+                    div()
+                        .truncate()
+                        .child(if value.is_empty() { computed } else { value }),
+                ),
         };
         // One box per value: the label sits inside it and is the scrub handle, so paired
         // numbers fit two to a row instead of stretching across the panel.
@@ -1086,13 +1265,13 @@ impl Studio {
             .pl(th.space("2"))
             .pr(th.space("2-5"))
             .rounded(th.comp_px("input", "radius-sm"))
-            .bg(th.comp_color("input", "bg"))
-            .border(th.border_width("thin"))
-            .border_color(if scrubbing {
-                th.comp_color("input", "border-focus")
+            .bg(if editing.is_some() {
+                th.comp_color("input", "bg-focus")
             } else {
-                th.comp_color("input", "border")
+                th.comp_color("input", "bg")
             })
+            .border(th.border_width("thin"))
+            .border_color(border)
             .child(
                 div()
                     .id(gpui::ElementId::Name(format!("scrub-{key}").into()))
@@ -1113,22 +1292,7 @@ impl Studio {
                     )
                     .child(label),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .t(th, "body-sm")
-                    .font_features(th.features("numeric"))
-                    .text_color(if token {
-                        th.color("accent")
-                    } else if value.is_empty() {
-                        th.comp_color("input", "placeholder")
-                    } else {
-                        th.comp_color("input", "fg")
-                    })
-                    .truncate()
-                    .child(if value.is_empty() { computed } else { value }),
-            )
+            .child(text)
             .into_any_element()
     }
 
@@ -1580,7 +1744,7 @@ impl Render for Studio {
                 .size_full(),
             );
         div()
-            .key_context("Studio")
+            .when(self.edit.is_none(), |d| d.key_context("Studio"))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
