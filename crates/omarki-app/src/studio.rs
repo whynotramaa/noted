@@ -310,6 +310,93 @@ fn clipboard_groups(doc: &Doc, text: &str) -> (Vec<Op>, Vec<Vec<Node>>) {
     (setup, groups)
 }
 
+/// A width or height as the designer means it: a set size, the content's size, or the room the
+/// parent gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sizing {
+    Fixed,
+    Hug,
+    Fill,
+}
+
+impl Sizing {
+    fn label(self) -> &'static str {
+        match self {
+            Sizing::Fixed => "Fixed",
+            Sizing::Hug => "Hug",
+            Sizing::Fill => "Fill",
+        }
+    }
+}
+
+fn style_of(n: &Node, k: &str) -> String {
+    StyleKey::from_css_name(k)
+        .and_then(|k| n.style.get_css(k, &Braces))
+        .unwrap_or_default()
+}
+
+/// How the parent lays `n` out: `Some(true)` in a row, `Some(false)` in a column, `None` in
+/// block flow.
+fn parent_flow(doc: &Doc, n: &Node) -> Option<bool> {
+    let p = doc.node(n.parent?)?;
+    if !style_of(p, "display").contains("flex") {
+        return None;
+    }
+    Some(!style_of(p, "flex-direction").starts_with("column"))
+}
+
+/// The sizing modes the layout engine can draw for this axis. Block flow has no hug width
+/// (`fit-content` lays out as auto there) and no fill height.
+fn sizings(doc: &Doc, n: &Node, width: bool) -> &'static [Sizing] {
+    match (parent_flow(doc, n), width) {
+        (Some(_), _) => &[Sizing::Fixed, Sizing::Hug, Sizing::Fill],
+        (None, true) => &[Sizing::Fixed, Sizing::Fill],
+        (None, false) => &[Sizing::Fixed, Sizing::Hug],
+    }
+}
+
+/// What the node's CSS means for this axis, read the way the browser would.
+fn sizing(doc: &Doc, n: &Node, width: bool) -> Sizing {
+    let size = style_of(n, if width { "width" } else { "height" });
+    if !size.is_empty() && size != "auto" {
+        return if size == "100%" {
+            Sizing::Fill
+        } else {
+            Sizing::Fixed
+        };
+    }
+    let flow = parent_flow(doc, n);
+    match flow {
+        Some(row) if row == width => {
+            if style_of(n, "flex-grow").parse::<f32>().unwrap_or(0.0) > 0.0 {
+                Sizing::Fill
+            } else {
+                Sizing::Hug
+            }
+        }
+        Some(_) => {
+            let own = style_of(n, "align-self");
+            let from_parent = n
+                .parent
+                .and_then(|p| doc.node(p))
+                .map(|p| style_of(p, "align-items"))
+                .unwrap_or_default();
+            let effective = if own.is_empty() || own == "auto" {
+                from_parent
+            } else {
+                own
+            };
+            if matches!(effective.as_str(), "" | "stretch") {
+                Sizing::Fill
+            } else {
+                Sizing::Hug
+            }
+        }
+        None if width => Sizing::Fill,
+        None => Sizing::Hug,
+    }
+}
+
 fn kind_label(n: &Node) -> &'static str {
     match n.kind {
         NodeKind::Page => "Page",
@@ -1545,6 +1632,113 @@ impl Studio {
         })
     }
 
+    /// One undo step that sets some properties and removes others, for editor gestures that
+    /// touch more than one property (sizing modes, alignment).
+    fn restyle(
+        &mut self,
+        label: &str,
+        set: &[(&str, String)],
+        unset: &[&str],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let Some(current) = self.doc().node(id).map(|n| n.style.clone()) else {
+            return false;
+        };
+        let mut style = Style::default();
+        for (k, v) in set {
+            let Some((k, v)) = props::set(&current, k, v) else {
+                return false;
+            };
+            if style.apply_css(k, &v, &Braces).is_err() {
+                return false;
+            }
+        }
+        let unset = unset
+            .iter()
+            .filter_map(|k| StyleKey::from_css_name(k))
+            .filter(|k| current.get_css(*k, &Braces).is_some())
+            .collect();
+        let op = Op::SetStyle {
+            id,
+            mode: None,
+            patch: StylePatch {
+                set: Box::new(style),
+                unset,
+            },
+        };
+        let txn = self.editor.begin(self.me.clone(), label.to_string());
+        let ok = self.editor.apply(txn, op).is_ok();
+        if ok {
+            let _ = self.editor.commit(txn);
+        } else {
+            let _ = self.editor.rollback(txn);
+        }
+        self.changed(cx);
+        ok
+    }
+
+    /// Moves the selection's width or height to another sizing mode, writing only the CSS that
+    /// mode means under its parent's layout, so the canvas, exports and the inspector agree.
+    fn set_sizing(&mut self, width: bool, to: Sizing, cx: &mut Context<Self>) {
+        let Some(n) = self.selected.and_then(|id| self.doc().node(id)).cloned() else {
+            return;
+        };
+        let key = if width { "width" } else { "height" };
+        let flow = parent_flow(self.doc(), &n);
+        let main = flow == Some(width);
+        let size = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.by_source(n.id))
+            .map(|b| if width { b.w } else { b.h })
+            .unwrap_or(0.0);
+        let parent_align = n
+            .parent
+            .and_then(|p| self.doc().node(p))
+            .map(|p| style_of(p, "align-items"))
+            .unwrap_or_default();
+        let mut set: Vec<(&str, String)> = Vec::new();
+        let mut unset: Vec<&str> = Vec::new();
+        match to {
+            Sizing::Fixed => {
+                set.push((key, format!("{}px", size.round())));
+                if main {
+                    unset.extend(["flex-grow", "flex-basis"]);
+                }
+            }
+            Sizing::Hug => {
+                unset.push(key);
+                if main {
+                    unset.extend(["flex-grow", "flex-basis"]);
+                } else if flow.is_some() {
+                    if matches!(parent_align.as_str(), "" | "stretch") {
+                        set.push(("align-self", "flex-start".into()));
+                    } else {
+                        unset.push("align-self");
+                    }
+                }
+            }
+            Sizing::Fill => {
+                unset.push(key);
+                if main {
+                    set.push(("flex-grow", "1".into()));
+                    set.push(("flex-basis", "0%".into()));
+                } else if flow.is_some() {
+                    if matches!(parent_align.as_str(), "" | "stretch") {
+                        unset.push("align-self");
+                    } else {
+                        set.push(("align-self", "stretch".into()));
+                    }
+                }
+            }
+        }
+        let label = format!("{} {}", to.label(), key);
+        self.restyle(&label, &set, &unset, cx);
+    }
+
     fn set_styles(&mut self, label: &str, props: &[(&str, &str)], cx: &mut Context<Self>) -> bool {
         let Some(op) = self.style_op(props) else {
             return false;
@@ -1747,45 +1941,13 @@ impl Studio {
                     .justify_end()
                     .items_center()
                     .gap(th.space("2"))
-                    .child(ui::icon_button(
-                        th,
-                        &self.motion,
-                        "undo",
-                        "undo",
-                        false,
-                        cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx)),
-                    ))
-                    .child(ui::icon_button(
-                        th,
-                        &self.motion,
-                        "redo",
-                        "redo",
-                        false,
-                        cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx)),
-                    ))
+                    .child(self.zoom_control(cx))
                     .child(
                         div()
                             .w(th.border_width("thin"))
                             .h(th.size("icon-lg"))
                             .bg(th.color("border-default")),
                     )
-                    .child(
-                        div()
-                            .t(th, "caption")
-                            .text_color(th.color("text-secondary"))
-                            .min_w(th.space("12"))
-                            .flex()
-                            .justify_center()
-                            .child(format!("{}%", (self.zoom * 100.0).round())),
-                    )
-                    .child(ui::icon_button(
-                        th,
-                        &self.motion,
-                        "theme",
-                        if th.mode == Mode::Dark { "moon" } else { "sun" },
-                        false,
-                        cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
-                    ))
                     .child(self.presence())
                     .child(ui::button(
                         th,
@@ -1804,6 +1966,53 @@ impl Studio {
                         Variant::Primary,
                     )),
             )
+    }
+
+    /// Zoom out, the zoom level, zoom in. The level is a button too: it fits the page.
+    fn zoom_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.th;
+        let key: SharedString = "zoom-level".into();
+        let hot = self.motion.is_hot(&key);
+        let level = div()
+            .id("zoom-level")
+            .min_w(th.space("12"))
+            .flex()
+            .justify_center()
+            .t(th, "caption")
+            .font_features(th.features("numeric"))
+            .cursor_pointer()
+            .on_click(cx.listener(|s, _, w, cx| s.zoom_fit(&ZoomFit, w, cx)))
+            .child(format!("{}%", (self.zoom * 100.0).round()));
+        div()
+            .flex()
+            .items_center()
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "zoom-out",
+                "minus",
+                false,
+                cx.listener(|s, _, w, cx| s.zoom_out(&ZoomOut, w, cx)),
+            ))
+            .child(self.motion.style(
+                self.motion.hoverable(level, key.clone()),
+                key,
+                gpui::transparent_black(),
+                Some(if hot {
+                    th.color("text-primary")
+                } else {
+                    th.color("text-secondary")
+                }),
+            ))
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "zoom-in",
+                "plus",
+                false,
+                cx.listener(|s, _, w, cx| s.zoom_in(&ZoomIn, w, cx)),
+            ))
+            .into_any_element()
     }
 
     /// Everyone who has edited this file in this session, as Inkfolk avatars seeded by their IDs:
@@ -1969,7 +2178,7 @@ impl Studio {
         let assets = (!on_layers).then(|| self.assets());
         let rows = self.rows.clone();
         let count = rows.len();
-        // Every layer on the page, folded or not, the same number the status bar shows.
+        // Every layer on the page, folded or not.
         let total = self.doc().subtree(self.page).len().saturating_sub(1);
         let selected = self.selected;
         let also = self.also.clone();
@@ -1978,6 +2187,24 @@ impl Studio {
         let th2 = self.th.clone();
         let motion = self.motion.clone();
         let scroll = self.layers_scroll.clone();
+        let page_name = self
+            .doc()
+            .node(self.page)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        // The selection's depth and its subtree: the guide at that depth runs through every row
+        // inside it in the accent, so you can see what a container holds.
+        let inside: HashSet<NodeId> = match selected {
+            Some(id) => self
+                .doc()
+                .subtree(id)
+                .into_iter()
+                .filter(|n| *n != id)
+                .collect(),
+            None => HashSet::new(),
+        };
+        let sel_depth =
+            selected.and_then(|id| self.rows.iter().find(|r| r.id == id).map(|r| r.depth));
         div()
             .flex()
             .flex_col()
@@ -2000,8 +2227,10 @@ impl Studio {
                         .child(
                             div()
                                 .t(th, "caption")
-                                .text_color(th.color("text-tertiary"))
-                                .child("Home"),
+                                .font_weight(FontWeight(th.text("label").weight))
+                                .text_color(th.color("text-secondary"))
+                                .truncate()
+                                .child(page_name),
                         )
                         .child(
                             div()
@@ -2180,9 +2409,32 @@ impl Studio {
                                                     .into_any_element(),
                                             },
                                         );
+                                    // One faint line under each ancestor's twist, so depth reads at a glance.
+                                    let guide_x = |d: usize| {
+                                        th.space("2")
+                                            + th.space("2")
+                                            + th.space("4") * d as f32
+                                            + (th.size("icon-xs") - th.border_width("thin")) / 2.
+                                    };
+                                    let guides = (0..r.depth).map(|d| {
+                                        let mine = inside.contains(&r.id) && sel_depth == Some(d);
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left(guide_x(d))
+                                            .w(th.border_width("thin"))
+                                            .bg(if mine {
+                                                th.color("accent")
+                                            } else {
+                                                th.color("border-subtle")
+                                            })
+                                    });
                                     div()
+                                        .relative()
                                         .w_full()
                                         .px(th.space("2"))
+                                        .children(guides)
                                         .child(motion.bg(
                                             motion.hoverable(el, key.clone()),
                                             key,
@@ -2208,7 +2460,145 @@ impl Studio {
         computed: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.field_with(label, key, step, value, computed, None, cx)
+        self.field_with(label, key, step, value, computed, None, None, cx)
+    }
+
+    /// W or H with its sizing mode at the end of the box. Click the mode to step through the
+    /// ones this layer's parent can draw. A size the layout decides reads as a live value, not a
+    /// placeholder: it is real, just not typed in.
+    fn size_field(
+        &self,
+        n: &Node,
+        width: bool,
+        computed: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let th = &self.th;
+        let (label, key) = if width {
+            ("W", "width")
+        } else {
+            ("H", "height")
+        };
+        let now = sizing(self.doc(), n, width);
+        let modes = sizings(self.doc(), n, width);
+        let next = modes
+            .iter()
+            .position(|m| *m == now)
+            .map(|i| modes[(i + 1) % modes.len()])
+            .unwrap_or(modes[0]);
+        let mkey: SharedString = format!("mode-{key}").into();
+        let hot = self.motion.is_hot(&mkey);
+        let chip = div()
+            .id(gpui::ElementId::Name(mkey.clone()))
+            .flex_none()
+            .t(th, "caption")
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _: &MouseDownEvent, _, cx| {
+                    s.set_sizing(width, next, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(now.label());
+        let chip = self.motion.style(
+            self.motion.hoverable(chip, mkey.clone()),
+            mkey,
+            gpui::transparent_black(),
+            Some(if hot {
+                th.color("text-primary")
+            } else if now == Sizing::Fixed {
+                th.color("text-tertiary")
+            } else {
+                th.color("accent")
+            }),
+        );
+        let value = props::get(&n.style, key).unwrap_or_default();
+        // A hugging or filling size isn't typed in, but it is the real size: show it as one.
+        let shown = if value.is_empty() || value == "auto" {
+            String::new()
+        } else {
+            value
+        };
+        self.field_with(label, key, 1.0, shown, computed, None, Some(chip), cx)
+    }
+
+    /// Nine spots for where a row's or column's children sit. Across is always horizontal on
+    /// screen, whichever way the stack runs, so the grid reads like the canvas.
+    fn align_grid(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.th;
+        let row = !style_of(n, "flex-direction").starts_with("column");
+        let pos = |v: &str| match v {
+            "" | "flex-start" | "start" | "stretch" | "normal" => Some(0),
+            "center" => Some(1),
+            "flex-end" | "end" => Some(2),
+            _ => None,
+        };
+        let justify = style_of(n, "justify-content");
+        let align = style_of(n, "align-items");
+        let (sx, sy) = if row {
+            (pos(&justify), pos(&align))
+        } else {
+            (pos(&align), pos(&justify))
+        };
+        let stretch = matches!(align.as_str(), "" | "stretch");
+        let side = th.size("control-sm") * 3. + th.space("2") * 2.;
+        let mut cells = Vec::new();
+        for y in 0..3usize {
+            for x in 0..3usize {
+                let on = sx == Some(x) && sy == Some(y);
+                let key: SharedString = format!("align-{x}-{y}").into();
+                let hot = self.motion.is_hot(&key);
+                // The selected spot shows the children's edge: a bar across the stack's run.
+                let (w, h) = if on {
+                    if row {
+                        (th.space("1"), th.size("icon-xs"))
+                    } else {
+                        (th.size("icon-xs"), th.space("1"))
+                    }
+                } else {
+                    (th.space("1"), th.space("1"))
+                };
+                let mark = if on {
+                    th.color("accent")
+                } else if hot {
+                    th.color("text-secondary")
+                } else {
+                    th.color("border-strong")
+                };
+                let cell = div()
+                    .id(gpui::ElementId::Name(key.clone()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        const AT: [&str; 3] = ["flex-start", "center", "flex-end"];
+                        let (j, a) = if row { (x, y) } else { (y, x) };
+                        let mut set = vec![("justify-content", AT[j].to_string())];
+                        // Start across keeps stretch: children set to fill stay filled.
+                        if !(a == 0 && stretch) {
+                            set.push(("align-items", AT[a].to_string()));
+                        }
+                        s.restyle("Align children", &set, &[], cx);
+                    }))
+                    .child(div().w(w).h(h).rounded(th.radius("pill")).bg(mark));
+                cells.push(self.motion.hoverable(cell, key));
+            }
+        }
+        div()
+            .flex_none()
+            .size(side)
+            .grid()
+            .grid_cols(3)
+            .grid_rows(3)
+            .p(th.space("1"))
+            .rounded(th.comp_px("input", "radius-sm"))
+            .bg(th.comp_color("input", "bg"))
+            .border(th.border_width("thin"))
+            .border_color(th.comp_color("input", "border"))
+            .children(cells)
+            .into_any_element()
     }
 
     /// A field with a colour swatch after its label, for fills and colours.
@@ -2221,6 +2611,7 @@ impl Studio {
         value: String,
         computed: String,
         swatch: Option<gpui::Hsla>,
+        trail: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let th = &self.th;
@@ -2292,6 +2683,8 @@ impl Studio {
                 )
                 .text_color(if token {
                     th.color("accent")
+                } else if value.is_empty() && matches!(key, "width" | "height") {
+                    th.color("text-secondary")
                 } else if value.is_empty() {
                     th.comp_color("input", "placeholder")
                 } else {
@@ -2361,6 +2754,7 @@ impl Studio {
                 )
             })
             .child(text)
+            .children(trail)
             .into_any_element()
     }
 
@@ -2955,15 +3349,8 @@ impl Studio {
                                         .t(th, "caption")
                                         .text_color(th.color("text-tertiary"))
                                         .child({
-                                            let base = match &bx {
-                                                Some(b) => format!(
-                                                    "{} · {} × {}",
-                                                    kind_label(&n),
-                                                    b.w.round(),
-                                                    b.h.round()
-                                                ),
-                                                None => kind_label(&n).to_string(),
-                                            };
+                                            // The size is in W and H right below.
+                                            let base = kind_label(&n).to_string();
                                             match self.also.len() {
                                                 0 => base,
                                                 k => format!("{base} · {} selected", k + 1),
@@ -2974,88 +3361,59 @@ impl Studio {
                         .into_any_element(),
                 );
                 body.push(ui::divider(th).into_any_element());
-                body.push(
-                    ui::section(
-                        th,
-                        "Layout",
-                        if matches!(n.kind, NodeKind::Text { .. }) {
-                            vec![ui::pair(
-                                th,
-                                self.field(
-                                    "W",
-                                    "width",
-                                    1.0,
-                                    css(&n, "width"),
-                                    computed("width"),
-                                    cx,
-                                ),
-                                self.field(
-                                    "H",
-                                    "height",
-                                    1.0,
-                                    css(&n, "height"),
-                                    computed("height"),
-                                    cx,
-                                ),
-                            )]
-                        } else {
-                            vec![
-                                ui::pair(
-                                    th,
-                                    self.field(
-                                        "W",
-                                        "width",
-                                        1.0,
-                                        css(&n, "width"),
-                                        computed("width"),
-                                        cx,
-                                    ),
-                                    self.field(
-                                        "H",
-                                        "height",
-                                        1.0,
-                                        css(&n, "height"),
-                                        computed("height"),
-                                        cx,
-                                    ),
-                                ),
-                                self.flow(&n, cx),
-                                ui::pair(
-                                    th,
-                                    self.field(
-                                        "Pad X",
-                                        "padding-inline",
-                                        1.0,
-                                        css(&n, "padding-inline"),
-                                        computed("padding-inline"),
-                                        cx,
-                                    ),
-                                    self.field(
-                                        "Pad Y",
-                                        "padding-block",
-                                        1.0,
-                                        css(&n, "padding-block"),
-                                        computed("padding-block"),
-                                        cx,
-                                    ),
-                                ),
-                                ui::pair(
-                                    th,
-                                    self.field(
-                                        "Gap",
-                                        "gap",
-                                        1.0,
-                                        css(&n, "gap"),
-                                        computed("gap"),
-                                        cx,
-                                    ),
-                                    div().flex_1().into_any_element(),
-                                ),
-                            ]
-                        },
-                    )
-                    .into_any_element(),
+                let size = ui::pair(
+                    th,
+                    self.size_field(&n, true, computed("width"), cx),
+                    self.size_field(&n, false, computed("height"), cx),
                 );
+                let mut layout = vec![size];
+                if !matches!(n.kind, NodeKind::Text { .. }) {
+                    layout.push(self.flow(&n, cx));
+                    let pads = [
+                        self.field(
+                            "Pad X",
+                            "padding-inline",
+                            1.0,
+                            css(&n, "padding-inline"),
+                            computed("padding-inline"),
+                            cx,
+                        ),
+                        self.field(
+                            "Pad Y",
+                            "padding-block",
+                            1.0,
+                            css(&n, "padding-block"),
+                            computed("padding-block"),
+                            cx,
+                        ),
+                    ];
+                    if flex {
+                        // Where the children sit, beside the space between and around them.
+                        let gap =
+                            self.field("Gap", "gap", 1.0, css(&n, "gap"), computed("gap"), cx);
+                        layout.push(
+                            div()
+                                .flex()
+                                .gap(th.space("2"))
+                                .child(self.align_grid(&n, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(th.space("2"))
+                                        .child(gap)
+                                        .children(pads),
+                                )
+                                .into_any_element(),
+                        );
+                    } else {
+                        let [x, y] = pads;
+                        layout.push(ui::pair(th, x, y));
+                    }
+                }
+                body.push(ui::section(th, "Layout", layout).into_any_element());
                 body.push(ui::divider(th).into_any_element());
                 let fill = css(&n, "background");
                 let swatch = bx
@@ -3098,6 +3456,7 @@ impl Studio {
                                         canvas::hsla(from)
                                     }
                                 })),
+                                None,
                                 cx,
                             ),
                         ]
@@ -3159,6 +3518,7 @@ impl Studio {
                                     css(&n, "color"),
                                     computed("color"),
                                     run.as_ref().map(|r| canvas::hsla(r.color)),
+                                    None,
                                     cx,
                                 ),
                             ]
@@ -3185,23 +3545,27 @@ impl Studio {
             .children(body)
     }
 
-    fn status(&self) -> impl IntoElement + use<> {
+    /// How long layout took, the last thing that finished, and the theme.
+    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let th = &self.th;
-        let layers = self.doc().subtree(self.page).len().saturating_sub(1);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(th.space("4"))
             .h(th.size("control-sm"))
-            .px(th.space("3"))
+            .pl(th.space("3"))
+            .pr(th.space("1"))
             .bg(th.color("bg-app"))
             .border_t(th.border_width("thin"))
             .border_color(th.color("border-subtle"))
             .t(th, "caption")
             .text_color(th.color("text-tertiary"))
-            .child(format!("{layers} layers"))
-            .child(format!("Layout {:.1} ms", self.layout_ms))
+            .child(
+                div()
+                    .font_features(th.features("numeric"))
+                    .child(format!("Layout {:.1} ms", self.layout_ms)),
+            )
             .child(div().flex_1())
             .when_some(self.notice.clone(), |d, n| {
                 d.child(
@@ -3219,22 +3583,14 @@ impl Studio {
                         .child(n),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(th.space("1-5"))
-                    .child("Undo")
-                    .child(ui::kbd(th, "Ctrl Z")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(th.space("1-5"))
-                    .child("Fit")
-                    .child(ui::kbd(th, "Shift 1")),
-            )
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "theme",
+                if th.mode == Mode::Dark { "moon" } else { "sun" },
+                false,
+                cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
+            ))
     }
 }
 
@@ -3410,7 +3766,7 @@ impl Render for Studio {
                     .child(canvas_area)
                     .child(self.inspector(cx)),
             )
-            .child(self.status())
+            .child(self.status(cx))
     }
 }
 
@@ -3448,6 +3804,41 @@ mod tests {
         let back = doc.node(root.id).unwrap();
         let old = doc.node(cta).unwrap();
         assert_eq!(back.style, old.style, "styles survive the trip");
+    }
+
+    #[test]
+    fn sizing_reads_css_the_way_the_browser_lays_it_out() {
+        use super::{Sizing, sizing, sizings};
+        use omarki_core::{Braces, Op, Style, StylePatch};
+        let (mut doc, _, _) = crate::sample();
+        let pick = |doc: &omarki_core::Doc, name: &str| {
+            doc.nodes().find(|n| n.name == name).unwrap().clone()
+        };
+        let set = |doc: &mut omarki_core::Doc, name: &str, k: &str, v: &str| {
+            let id = pick(doc, name).id;
+            let mut st = Style::default();
+            st.apply_css(k, v, &Braces).unwrap();
+            doc.apply(&Op::SetStyle {
+                id,
+                mode: None,
+                patch: StylePatch::set(st),
+            })
+            .unwrap();
+        };
+        // The buttons in a row that doesn't stretch them: as wide as their text, as tall as
+        // the row.
+        let cta = pick(&doc, "cta");
+        assert_eq!(sizing(&doc, &cta, true), Sizing::Hug);
+        assert_eq!(sizing(&doc, &cta, false), Sizing::Fill);
+        assert_eq!(sizings(&doc, &cta, true).len(), 3);
+        // Growing in the row's direction is filling it; a typed size is fixed.
+        set(&mut doc, "cta", "flex-grow", "1");
+        assert_eq!(sizing(&doc, &pick(&doc, "cta"), true), Sizing::Fill);
+        set(&mut doc, "cta", "width", "120px");
+        assert_eq!(sizing(&doc, &pick(&doc, "cta"), true), Sizing::Fixed);
+        // Opting out of the row's stretch hugs across it.
+        set(&mut doc, "cta", "align-self", "center");
+        assert_eq!(sizing(&doc, &pick(&doc, "cta"), false), Sizing::Hug);
     }
 
     #[test]
