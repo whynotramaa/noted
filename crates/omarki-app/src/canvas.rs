@@ -216,6 +216,17 @@ impl View {
         }
     }
 
+    /// A design-space rectangle `[x, y, w, h]` on screen.
+    pub fn design_rect(self, r: [f32; 4]) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(
+                self.origin.x + px(r[0] * self.zoom),
+                self.origin.y + px(r[1] * self.zoom),
+            ),
+            size: size(px(r[2] * self.zoom), px(r[3] * self.zoom)),
+        }
+    }
+
     pub fn to_design(self, p: Point<Pixels>) -> (f32, f32) {
         (
             f32::from(p.x - self.origin.x) / self.zoom,
@@ -252,6 +263,7 @@ pub fn paint(
     clip: Bounds<Pixels>,
     selected: Option<NodeId>,
     hovered: Option<NodeId>,
+    drop: Option<(NodeId, [f32; 4])>,
     chrome: Chrome,
     window: &mut Window,
     cx: &mut App,
@@ -314,6 +326,36 @@ pub fn paint(
         }
         if let Some(b) = selected.and_then(|s| layout.by_source(s)) {
             selection(b, view, chrome, window, cx);
+        }
+        // While moving: the receiving frame's outline and a bar where the layer will land.
+        if let Some((parent, bar)) = drop {
+            if let Some(b) = layout.by_source(parent) {
+                window.paint_quad(quad(
+                    view.rect(b),
+                    px(0.),
+                    gpui::transparent_black(),
+                    chrome.hover_w,
+                    chrome.select,
+                    BorderStyle::Solid,
+                ));
+            }
+            let mut r = view.design_rect(bar);
+            let t = chrome.select_w * 2.;
+            if r.size.width < r.size.height {
+                r.origin.x -= t / 2.;
+                r.size.width = t;
+            } else {
+                r.origin.y -= t / 2.;
+                r.size.height = t;
+            }
+            window.paint_quad(quad(
+                r,
+                t / 2.,
+                chrome.select,
+                px(0.),
+                gpui::transparent_black(),
+                BorderStyle::Solid,
+            ));
         }
     });
 }

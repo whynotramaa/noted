@@ -18,7 +18,7 @@ use omarki_core::{
     Author, Braces, Doc, Editor, Node, NodeId, NodeKind, Op, Style, StyleKey, StylePatch, TxnId,
     build,
 };
-use omarki_layout::LayoutResult;
+use omarki_layout::{LayoutBox, LayoutResult};
 
 use crate::canvas::{self, Chrome, GpuiText, View};
 use crate::ds::icons::icon;
@@ -113,6 +113,14 @@ struct Resize {
     txn: TxnId,
 }
 
+/// A press on a layer that becomes a move once the pointer travels a few pixels.
+struct Drag {
+    node: NodeId,
+    start: Point<Pixels>,
+    active: bool,
+    target: Option<(NodeId, usize, [f32; 4])>,
+}
+
 struct Row {
     id: NodeId,
     depth: usize,
@@ -150,6 +158,7 @@ pub struct Studio {
     resize: Option<Resize>,
     over_handle: Option<(f32, f32)>,
     rename: Option<(NodeId, LineEdit)>,
+    drag: Option<Drag>,
     layers_scroll: UniformListScrollHandle,
     text: Arc<GpuiText>,
 }
@@ -256,6 +265,7 @@ impl Studio {
             resize: None,
             over_handle: None,
             rename: None,
+            drag: None,
             layers_scroll: UniformListScrollHandle::new(),
             text: Arc::new(GpuiText::new(cx.text_system().clone())),
         };
@@ -554,40 +564,75 @@ impl Studio {
 
     /// Frame and Text tools drop a new node into the deepest frame under the pointer, at the
     /// position among its children that the pointer is closest to.
-    fn place(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
-        let Some(layout) = self.layout.clone() else {
-            return;
-        };
+    /// Where a layer dropped at `at` lands: the deepest frame under the point (never `moving` or
+    /// anything inside it), the index among its other children, and the insertion bar in design
+    /// space. Children flow along x in a flex row (the default direction), along y otherwise.
+    fn drop_target(
+        &self,
+        at: (f32, f32),
+        moving: Option<NodeId>,
+    ) -> Option<(NodeId, usize, [f32; 4])> {
+        let layout = self.layout.as_ref()?;
         let doc = self.doc();
+        let inside_moving =
+            |id: NodeId| moving.is_some_and(|m| id == m || doc.ancestors(id).contains(&m));
         let parent = layout
             .boxes
             .iter()
             .filter(|b| at.0 >= b.x && at.0 <= b.x + b.w && at.1 >= b.y && at.1 <= b.y + b.h)
             .filter(|b| matches!(doc.node(b.source).map(|n| &n.kind), Some(NodeKind::Frame)))
+            .filter(|b| !inside_moving(b.source))
             .max_by_key(|b| b.depth)
             .map(|b| b.source)
-            .or_else(|| doc.children(Some(self.page)).first().copied());
-        // Children flow along x in a flex row (the default direction), along y otherwise.
-        let css = |k| {
-            parent
-                .and_then(|p| doc.node(p))
-                .and_then(|n| n.style.get_css(k, &Braces))
-        };
+            .or_else(|| doc.children(Some(self.page)).first().copied())?;
+        let pb = layout.by_source(parent)?;
+        let css = |k| doc.node(parent).and_then(|n| n.style.get_css(k, &Braces));
         let row = css(StyleKey::Display).is_some_and(|d| d.contains("flex"))
             && css(StyleKey::FlexDirection).is_none_or(|d| d.starts_with("row"));
-        let index = parent.map(|p| {
-            doc.children(Some(p))
-                .iter()
-                .filter_map(|c| layout.by_source(*c))
-                .filter(|b| {
-                    if row {
-                        b.x + b.w / 2.0 < at.0
-                    } else {
-                        b.y + b.h / 2.0 < at.1
-                    }
-                })
-                .count()
-        });
+        let kids: Vec<&LayoutBox> = doc
+            .children(Some(parent))
+            .into_iter()
+            .filter(|c| Some(*c) != moving)
+            .filter_map(|c| layout.by_source(c))
+            .collect();
+        let index = kids
+            .iter()
+            .filter(|b| {
+                if row {
+                    b.x + b.w / 2.0 < at.0
+                } else {
+                    b.y + b.h / 2.0 < at.1
+                }
+            })
+            .count();
+        let bar = match (kids.get(index.wrapping_sub(1)), kids.get(index), row) {
+            (prev, next, true) => {
+                let x = match (prev, next) {
+                    (Some(p), Some(n)) => (p.x + p.w + n.x) / 2.0,
+                    (Some(p), None) => p.x + p.w,
+                    (None, Some(n)) => n.x,
+                    (None, None) => pb.x + pb.w / 2.0,
+                };
+                [x, pb.y, 0.0, pb.h]
+            }
+            (prev, next, false) => {
+                let y = match (prev, next) {
+                    (Some(p), Some(n)) => (p.y + p.h + n.y) / 2.0,
+                    (Some(p), None) => p.y + p.h,
+                    (None, Some(n)) => n.y,
+                    (None, None) => pb.y + pb.h / 2.0,
+                };
+                [pb.x, y, pb.w, 0.0]
+            }
+        };
+        Some((parent, index, bar))
+    }
+
+    fn place(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        let Some((parent, index, _)) = self.drop_target(at, None) else {
+            return;
+        };
+        let (parent, index) = (Some(parent), Some(index));
         let mut style = Style::default();
         let node = match self.tool {
             Tool::Frame => {
@@ -660,6 +705,35 @@ impl Studio {
         }
     }
 
+    fn drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = &self.drag else { return };
+        let moved = e.position - d.start;
+        if !d.active && f32::from(moved.x.abs() + moved.y.abs()) < 4.0 {
+            return;
+        }
+        let at = self.view().to_design(e.position);
+        let target = self.drop_target(at, Some(d.node));
+        if let Some(d) = &mut self.drag {
+            d.active = true;
+            d.target = target;
+        }
+        cx.notify();
+    }
+
+    fn drag_end(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.drag.take() else { return };
+        if let (true, Some((parent, index, _))) = (d.active, d.target) {
+            let op = build::move_to(self.doc(), d.node, Some(parent), Some(index));
+            let same = self.doc().node(d.node).is_some_and(|n| {
+                matches!(&op, Op::Move { parent: p, order, .. } if *p == n.parent && *order == n.order)
+            });
+            if !same {
+                self.edit("Move", vec![op], cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn resize_end(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.resize.take() {
             let _ = self.editor.commit(r.txn);
@@ -702,6 +776,12 @@ impl Studio {
                 let hit = canvas::hit(&layout, x, y)
                     .filter(|id| Some(*id) != layout.boxes.first().map(|b| b.source));
                 self.select(hit, cx);
+                self.drag = hit.map(|node| Drag {
+                    node,
+                    start: e.position,
+                    active: false,
+                    target: None,
+                });
             }
         }
     }
@@ -1982,6 +2062,12 @@ impl Render for Studio {
         let layout = self.layout.clone();
         let view = self.view();
         let (sel, hov, chrome) = (self.selected, self.hovered, self.chrome);
+        let drop = self
+            .drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| d.target)
+            .map(|(p, _, bar)| (p, bar));
         let bounds_cell = self.canvas_bounds.clone();
         let entity = cx.entity().downgrade();
         let corner = self
@@ -2018,7 +2104,7 @@ impl Render for Studio {
                     },
                     move |b, _, window, cx| {
                         if let Some(l) = &layout {
-                            canvas::paint(l, view, b, sel, hov, chrome, window, cx);
+                            canvas::paint(l, view, b, sel, hov, drop, chrome, window, cx);
                         }
                     },
                 )
@@ -2054,12 +2140,14 @@ impl Render for Studio {
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 s.scrub_move(e.position.x, cx);
                 s.resize_move(e, cx);
+                s.drag_move(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _: &MouseUpEvent, _, cx| {
                     s.scrub_end(cx);
                     s.resize_end(cx);
+                    s.drag_end(cx);
                 }),
             )
             .on_mouse_up(
