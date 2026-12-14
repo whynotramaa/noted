@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, FontWeight,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, actions, canvas, div, point,
-    px, uniform_list,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, actions, canvas, div, point, px, uniform_list,
 };
 use omarki_core::{
     Author, Braces, Doc, Editor, Node, NodeId, NodeKind, Op, Style, StyleKey, StylePatch, TxnId,
@@ -34,6 +34,11 @@ actions!(
         Redo,
         Delete,
         SelectParent,
+        SelectPrev,
+        SelectNext,
+        Collapse,
+        Expand,
+        Rename,
         ZoomIn,
         ZoomOut,
         ZoomFit,
@@ -59,6 +64,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-1", ZoomFit, Some("Studio")),
         KeyBinding::new("ctrl-0", ZoomReset, Some("Studio")),
         KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("Studio")),
+        KeyBinding::new("up", SelectPrev, Some("Studio")),
+        KeyBinding::new("down", SelectNext, Some("Studio")),
+        KeyBinding::new("left", Collapse, Some("Studio")),
+        KeyBinding::new("right", Expand, Some("Studio")),
+        KeyBinding::new("enter", Rename, Some("Studio")),
+        KeyBinding::new("f2", Rename, Some("Studio")),
         KeyBinding::new("v", ToolSelect, Some("Studio")),
         KeyBinding::new("f", ToolFrame, Some("Studio")),
         KeyBinding::new("t", ToolText, Some("Studio")),
@@ -138,6 +149,8 @@ pub struct Studio {
     edit_focus: FocusHandle,
     resize: Option<Resize>,
     over_handle: Option<(f32, f32)>,
+    rename: Option<(NodeId, LineEdit)>,
+    layers_scroll: UniformListScrollHandle,
     text: Arc<GpuiText>,
 }
 
@@ -242,6 +255,8 @@ impl Studio {
             edit_focus: cx.focus_handle(),
             resize: None,
             over_handle: None,
+            rename: None,
+            layers_scroll: UniformListScrollHandle::new(),
             text: Arc::new(GpuiText::new(cx.text_system().clone())),
         };
         s.changed(cx);
@@ -320,9 +335,103 @@ impl Studio {
                 if changed {
                     self.rebuild_rows();
                 }
+                if let Some(i) = self.rows.iter().position(|r| r.id == id) {
+                    self.layers_scroll.scroll_to_item(i, ScrollStrategy::Center);
+                }
             }
             cx.notify();
         }
+    }
+
+    fn row_index(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.rows.iter().position(|r| r.id == id)
+    }
+
+    fn select_step(&mut self, d: isize, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let i = match self.row_index() {
+            Some(i) => (i as isize + d).clamp(0, self.rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        let id = self.rows[i].id;
+        self.select(Some(id), cx);
+    }
+
+    /// Left collapses an open parent, else moves to the parent. Right opens, else steps into it.
+    fn fold(&mut self, open: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.row_index() else { return };
+        let r = &self.rows[i];
+        let (id, parent, is_open) = (r.id, r.parent, !self.collapsed.contains(&r.id));
+        match (open, parent, is_open) {
+            (false, true, true) => {
+                self.collapsed.insert(id);
+                self.rebuild_rows();
+                cx.notify();
+            }
+            (false, _, _) => {
+                let up = self.doc().node(id).and_then(|n| n.parent);
+                if up != Some(self.page) {
+                    self.select(up, cx);
+                }
+            }
+            (true, true, false) => {
+                self.collapsed.remove(&id);
+                self.rebuild_rows();
+                cx.notify();
+            }
+            (true, true, true) => self.select_step(1, cx),
+            (true, false, _) => {}
+        }
+    }
+
+    fn rename_start(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.doc().node(id).map(|n| n.name.clone()) else {
+            return;
+        };
+        self.rename = Some((id, LineEdit::new(&name)));
+        window.focus(&self.edit_focus, cx);
+        cx.notify();
+    }
+
+    fn rename_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, line)) = &mut self.rename else {
+            return;
+        };
+        let k = &e.keystroke;
+        let out = line.key(
+            &k.key,
+            k.key_char.as_deref(),
+            k.modifiers.shift,
+            k.modifiers.control,
+        );
+        let (id, name) = (*id, line.text.trim().to_string());
+        match out {
+            Outcome::Commit => self.rename_end(Some((id, name)), window, cx),
+            Outcome::Cancel => self.rename_end(None, window, cx),
+            _ => cx.notify(),
+        }
+        cx.stop_propagation();
+    }
+
+    fn rename_end(
+        &mut self,
+        commit: Option<(NodeId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename = None;
+        if let Some((id, name)) = commit
+            && !name.is_empty()
+            && self.doc().node(id).is_some_and(|n| n.name != name)
+        {
+            self.edit("Rename", vec![Op::SetName { id, name }], cx);
+            self.rebuild_rows();
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn view(&self) -> View {
@@ -1118,6 +1227,7 @@ impl Studio {
         let collapsed = self.collapsed.clone();
         let th2 = self.th.clone();
         let motion = self.motion.clone();
+        let scroll = self.layers_scroll.clone();
         div()
             .flex()
             .flex_col()
@@ -1154,7 +1264,7 @@ impl Studio {
                     uniform_list(
                         "layers",
                         count,
-                        cx.processor(move |_s, range: std::ops::Range<usize>, _w, cx| {
+                        cx.processor(move |s, range: std::ops::Range<usize>, _w, cx| {
                             let th = &th2;
                             let mix = th.tone_mix();
                             range
@@ -1181,7 +1291,7 @@ impl Studio {
                                     };
                                     let el = div()
                                         .id(("row", i))
-                                        .mx(th.space("2"))
+                                        .w_full()
                                         .h(th.comp_px("nav", "item-height") - th.space("1"))
                                         .flex()
                                         .items_center()
@@ -1196,9 +1306,12 @@ impl Studio {
                                             gpui::transparent_black()
                                         })
                                         .cursor_pointer()
-                                        .on_click(
-                                            cx.listener(move |s, _, _, cx| s.select(Some(id), cx)),
-                                        )
+                                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                            s.select(Some(id), cx);
+                                            if e.click_count() >= 2 {
+                                                s.rename_start(id, w, cx);
+                                            }
+                                        }))
                                         .child(
                                             div()
                                                 .id(("twist", i))
@@ -1236,18 +1349,91 @@ impl Studio {
                                             mix,
                                         ))
                                         .child(
-                                            div()
-                                                .t(th, "body-sm")
-                                                .text_color(fg)
-                                                .when(on, |d| d.font_weight(FontWeight::MEDIUM))
-                                                .truncate()
-                                                .child(r.name.clone()),
+                                            match s.rename.as_ref().filter(|(rid, _)| *rid == id) {
+                                                Some((_, line)) => {
+                                                    let (before, after) = line.split();
+                                                    div()
+                                                        .id(("rename", i))
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .px(th.space("1"))
+                                                        .rounded(th.comp_px("input", "radius-sm"))
+                                                        .bg(th.comp_color("input", "bg-focus"))
+                                                        .border(th.border_width("thin"))
+                                                        .border_color(
+                                                            th.comp_color("input", "border-focus"),
+                                                        )
+                                                        .t(th, "body-sm")
+                                                        .text_color(th.comp_color("input", "fg"))
+                                                        .overflow_hidden()
+                                                        .track_focus(&s.edit_focus)
+                                                        .on_key_down(cx.listener(Self::rename_key))
+                                                        .on_mouse_down_out(cx.listener(
+                                                            |s, _, w, cx| {
+                                                                let commit = s.rename.as_ref().map(
+                                                                    |(id, l)| {
+                                                                        (
+                                                                            *id,
+                                                                            l.text
+                                                                                .trim()
+                                                                                .to_string(),
+                                                                        )
+                                                                    },
+                                                                );
+                                                                s.rename_end(commit, w, cx);
+                                                            },
+                                                        ))
+                                                        .when(line.all, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .rounded(th.radius("xs"))
+                                                                    .bg(th.color("accent-soft"))
+                                                                    .child(line.text.clone()),
+                                                            )
+                                                        })
+                                                        .when(!line.all, |d| {
+                                                            d.child(before.to_string())
+                                                                .child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .w(th.border_width("focus"))
+                                                                        .h(px(th
+                                                                            .text("body-sm")
+                                                                            .line))
+                                                                        .bg(th.comp_color(
+                                                                            "input",
+                                                                            "border-focus",
+                                                                        )),
+                                                                )
+                                                                .child(after.to_string())
+                                                        })
+                                                        .into_any_element()
+                                                }
+                                                None => div()
+                                                    .t(th, "body-sm")
+                                                    .text_color(fg)
+                                                    .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                                                    .truncate()
+                                                    .child(r.name.clone())
+                                                    .into_any_element(),
+                                            },
                                         );
-                                    motion.bg(motion.hoverable(el, key.clone()), key, target)
+                                    div()
+                                        .w_full()
+                                        .px(th.space("2"))
+                                        .child(motion.bg(
+                                            motion.hoverable(el, key.clone()),
+                                            key,
+                                            target,
+                                        ))
+                                        .into_any_element()
                                 })
                                 .collect()
                         }),
                     )
+                    .track_scroll(&scroll)
                     .flex_1(),
                 )
             })
@@ -1839,7 +2025,18 @@ impl Render for Studio {
                 .size_full(),
             );
         div()
-            .when(self.edit.is_none(), |d| d.key_context("Studio"))
+            .when(self.edit.is_none() && self.rename.is_none(), |d| {
+                d.key_context("Studio")
+            })
+            .on_action(cx.listener(|s, _: &SelectPrev, _, cx| s.select_step(-1, cx)))
+            .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.select_step(1, cx)))
+            .on_action(cx.listener(|s, _: &Collapse, _, cx| s.fold(false, cx)))
+            .on_action(cx.listener(|s, _: &Expand, _, cx| s.fold(true, cx)))
+            .on_action(cx.listener(|s, _: &Rename, w, cx| {
+                if let Some(id) = s.selected {
+                    s.rename_start(id, w, cx);
+                }
+            }))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
