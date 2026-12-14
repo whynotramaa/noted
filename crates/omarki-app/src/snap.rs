@@ -130,6 +130,118 @@ pub fn guides(
     out
 }
 
+/// A measured distance in design units, from `a` to `b` (a horizontal or vertical segment).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub value: f32,
+    /// How far both boxes reach across the gap's line (y for a horizontal gap, x for a
+    /// vertical one), so a label too wide for the gap can sit clear of them.
+    pub span: [f32; 2],
+}
+
+fn overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> Option<f32> {
+    let (lo, hi) = (a0.max(b0), a1.min(b1));
+    (hi > lo).then_some((lo + hi) / 2.0)
+}
+
+/// The gap from `n` to the nearest box on each side that shares some of its height (for left
+/// and right) or width (for above and below). Touching or overlapping boxes have no gap.
+pub fn gaps(n: [f32; 4], others: &[[f32; 4]]) -> Vec<Gap> {
+    let [x, y, w, h] = n;
+    let mut best: [Option<Gap>; 4] = [None; 4];
+    let mut offer = |i: usize, g: Gap| {
+        if g.value >= 0.5 && best[i].is_none_or(|b| g.value < b.value) {
+            best[i] = Some(g);
+        }
+    };
+    for &[tx, ty, tw, th] in others {
+        let sy = [y.min(ty), (y + h).max(ty + th)];
+        let sx = [x.min(tx), (x + w).max(tx + tw)];
+        if let Some(my) = overlap(y, y + h, ty, ty + th) {
+            offer(
+                0,
+                Gap {
+                    a: [x + w, my],
+                    b: [tx, my],
+                    value: tx - (x + w),
+                    span: sy,
+                },
+            );
+            offer(
+                1,
+                Gap {
+                    a: [tx + tw, my],
+                    b: [x, my],
+                    value: x - (tx + tw),
+                    span: sy,
+                },
+            );
+        }
+        if let Some(mx) = overlap(x, x + w, tx, tx + tw) {
+            offer(
+                2,
+                Gap {
+                    a: [mx, y + h],
+                    b: [mx, ty],
+                    value: ty - (y + h),
+                    span: sx,
+                },
+            );
+            offer(
+                3,
+                Gap {
+                    a: [mx, ty + th],
+                    b: [mx, y],
+                    value: y - (ty + th),
+                    span: sx,
+                },
+            );
+        }
+    }
+    best.into_iter().flatten().collect()
+}
+
+/// Redlines from `n` to `t`, as Alt-hover shows them: to each inner edge when `t` contains `n`,
+/// otherwise across the gap on each axis where the two are apart.
+pub fn measure(n: [f32; 4], t: [f32; 4]) -> Vec<Gap> {
+    let [x, y, w, h] = n;
+    let [tx, ty, tw, th] = t;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut out = Vec::new();
+    let sy = [y.min(ty), (y + h).max(ty + th)];
+    let sx = [x.min(tx), (x + w).max(tx + tw)];
+    let mut push = |a: [f32; 2], b: [f32; 2]| {
+        let value = (b[0] - a[0]).abs() + (b[1] - a[1]).abs();
+        let span = if a[1] == b[1] { sy } else { sx };
+        if value >= 0.5 {
+            out.push(Gap { a, b, value, span });
+        }
+    };
+    let inside = tx <= x && ty <= y && tx + tw >= x + w && ty + th >= y + h;
+    if inside {
+        push([tx, cy], [x, cy]);
+        push([x + w, cy], [tx + tw, cy]);
+        push([cx, ty], [cx, y]);
+        push([cx, y + h], [cx, ty + th]);
+        return out;
+    }
+    let my = overlap(y, y + h, ty, ty + th).unwrap_or(cy);
+    let mx = overlap(x, x + w, tx, tx + tw).unwrap_or(cx);
+    if tx >= x + w {
+        push([x + w, my], [tx, my]);
+    } else if tx + tw <= x {
+        push([tx + tw, my], [x, my]);
+    }
+    if ty >= y + h {
+        push([mx, y + h], [mx, ty]);
+    } else if ty + th <= y {
+        push([mx, ty + th], [mx, y]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +280,31 @@ mod tests {
     fn equal_sizes_snap_and_the_nearest_target_wins() {
         assert_eq!(size(63.0, PINNED, &[], &[64.0], 4.0), 64.0);
         assert_eq!(size(63.0, PINNED, &[162.5], &[64.0], 4.0), 62.5);
+    }
+
+    #[test]
+    fn gaps_pick_the_nearest_neighbour_per_side() {
+        let g = gaps(
+            [100.0, 0.0, 50.0, 20.0],
+            &[
+                [170.0, 0.0, 10.0, 20.0],
+                [300.0, 0.0, 10.0, 20.0],
+                [0.0, 0.0, 88.0, 20.0],
+                [100.0, 500.0, 10.0, 10.0],
+            ],
+        );
+        let v: Vec<f32> = g.iter().map(|g| g.value).collect();
+        assert_eq!(v, vec![20.0, 12.0, 480.0]);
+    }
+
+    #[test]
+    fn redlines_measure_inside_and_apart() {
+        let inner = measure([10.0, 20.0, 30.0, 40.0], [0.0, 0.0, 100.0, 100.0]);
+        let v: Vec<f32> = inner.iter().map(|g| g.value).collect();
+        assert_eq!(v, vec![10.0, 60.0, 20.0, 40.0]);
+        let apart = measure([0.0, 0.0, 10.0, 10.0], [30.0, 50.0, 10.0, 10.0]);
+        let v: Vec<f32> = apart.iter().map(|g| g.value).collect();
+        assert_eq!(v, vec![20.0, 40.0]);
     }
 
     #[test]

@@ -606,8 +606,13 @@ impl Home {
                     .truncate()
                     .t(th, "body-lg")
                     .text_color(th.color("text-primary"))
+                    // Previews at heading size: at body size a typeface's details (serifs,
+                    // terminals) fall under a pixel and every family reads as the same sans.
                     .when(preview, |d| {
+                        let h = th.text("h2");
                         d.font_family(SharedString::from(name.to_string()))
+                            .text_size(gpui::px(h.size))
+                            .line_height(gpui::px(h.line))
                     })
                     .child(name.to_string()),
             )

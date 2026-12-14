@@ -290,10 +290,68 @@ pub struct Overlay {
     pub marquee: Option<([f32; 2], [f32; 2])>,
     /// Snapping guides for the resize in progress, in design units.
     pub guides: std::rc::Rc<[crate::snap::Guide]>,
+    /// Measured distances: gaps to neighbours while resizing, or Alt redlines.
+    pub gaps: std::rc::Rc<[crate::snap::Gap]>,
     pub hovered: Option<NodeId>,
     pub drop: Option<(NodeId, [f32; 4])>,
     /// Node being typed into, the caret's byte offset, and whether all of it is selected.
     pub caret: Option<(NodeId, usize, bool)>,
+}
+
+/// Distances as a hairline across the gap with end ticks and the value in a pill at its middle.
+fn paint_gaps(
+    gaps: &[crate::snap::Gap],
+    view: View,
+    chrome: Chrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let w = chrome.guide_w;
+    for g in gaps {
+        let a = view.design_rect([g.a[0], g.a[1], 0.0, 0.0]).origin;
+        let b = view.design_rect([g.b[0], g.b[1], 0.0, 0.0]).origin;
+        let flat = a.y == b.y;
+        let t = chrome.guide_tick / 2.;
+        let r = if flat {
+            Bounds::from_corners(point(a.x.min(b.x), a.y), point(a.x.max(b.x), a.y + w))
+        } else {
+            Bounds::from_corners(point(a.x, a.y.min(b.y)), point(a.x + w, a.y.max(b.y)))
+        };
+        window.paint_quad(fill(r, chrome.guide));
+        for p in [a, b] {
+            let tick = if flat {
+                Bounds::from_corners(point(p.x, p.y - t), point(p.x + w, p.y + t))
+            } else {
+                Bounds::from_corners(point(p.x - t, p.y), point(p.x + t, p.y + w))
+            };
+            window.paint_quad(fill(tick, chrome.guide));
+        }
+        let v = (g.value * 10.0).round() / 10.0;
+        let label: SharedString = if v.fract() == 0.0 {
+            format!("{v:.0}").into()
+        } else {
+            format!("{v:.1}").into()
+        };
+        let mid = point((a.x + b.x) / 2., (a.y + b.y) / 2.);
+        let room = if flat {
+            (b.x - a.x).abs()
+        } else {
+            (b.y - a.y).abs()
+        };
+        // A label wider than its gap would cover what it measures: set it above the boxes for a
+        // horizontal gap, to their right for a vertical one.
+        let need = chrome.label_h * 3.;
+        let at = if room >= need {
+            mid
+        } else if flat {
+            let top = view.design_rect([0.0, g.span[0], 0.0, 0.0]).origin.y;
+            point(mid.x, top - chrome.label_offset - chrome.label_h)
+        } else {
+            let right = view.design_rect([g.span[1], 0.0, 0.0, 0.0]).origin.x;
+            point(right + chrome.label_offset + chrome.label_h, mid.y)
+        };
+        pill(label, at, chrome.guide, chrome, window, cx);
+    }
 }
 
 /// Snapping guides: hairlines through aligned edges and centres, and for equal sizes a bracket
@@ -345,6 +403,7 @@ pub fn paint(
         also,
         marquee,
         guides,
+        gaps,
         hovered,
         drop,
         caret,
@@ -441,6 +500,7 @@ pub fn paint(
             ));
         }
         paint_guides(&guides, view, chrome, window);
+        paint_gaps(&gaps, view, chrome, window, cx);
         for b in also.iter().filter_map(|s| layout.by_source(*s)) {
             window.paint_quad(quad(
                 view.rect(b),
@@ -715,6 +775,22 @@ fn selection(b: &LayoutBox, view: View, chrome: Chrome, window: &mut Window, cx:
     }
     // Size pill under the selection, as in every design tool.
     let label: SharedString = format!("{} × {}", b.w.round(), b.h.round()).into();
+    let below = point(
+        r.origin.x + r.size.width / 2.,
+        r.origin.y + r.size.height + chrome.label_offset + chrome.label_h / 2.,
+    );
+    pill(label, below, chrome.select, chrome, window, cx);
+}
+
+/// A label pill centred on `at`, in the selection's text colour on `bg`.
+fn pill(
+    label: SharedString,
+    at: Point<Pixels>,
+    bg: Hsla,
+    chrome: Chrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let fs = chrome.label_font;
     let run = TextRun {
         len: label.len(),
@@ -731,16 +807,13 @@ fn selection(b: &LayoutBox, view: View, chrome: Chrome, window: &mut Window, cx:
     let pad = chrome.label_px;
     let w = line.width + pad * 2.;
     let pill = Bounds {
-        origin: point(
-            r.origin.x + r.size.width / 2. - w / 2.,
-            r.origin.y + r.size.height + chrome.label_offset,
-        ),
+        origin: point(at.x - w / 2., at.y - chrome.label_h / 2.),
         size: size(w, chrome.label_h),
     };
     window.paint_quad(quad(
         pill,
         chrome.label_radius,
-        chrome.select,
+        bg,
         px(0.),
         gpui::transparent_black(),
         BorderStyle::Solid,

@@ -180,6 +180,8 @@ pub struct Studio {
     also: Vec<NodeId>,
     /// Rubber-band selection: where it started and where the pointer is, in design units.
     marquee: Option<([f32; 2], [f32; 2])>,
+    /// Alt is held: show redlines from the selection to the hovered layer.
+    alt: bool,
     picker: Option<Picker>,
     picker_bounds: Rc<PickerBounds>,
     hovered: Option<NodeId>,
@@ -382,6 +384,7 @@ impl Studio {
             selected: None,
             also: Vec::new(),
             marquee: None,
+            alt: false,
             picker: None,
             picker_bounds: Rc::new(PickerBounds::default()),
             hovered: None,
@@ -1102,6 +1105,40 @@ impl Studio {
             })
             .collect();
         snap::guides(n, &boxes, [&mx, &my], eps).into()
+    }
+
+    /// Distances to show: while resizing, the gap to the nearest sibling on each side; with Alt
+    /// held, redlines from the selection to the hovered layer, or to its parent's inner edges.
+    fn measured_gaps(&self) -> Rc<[snap::Gap]> {
+        let Some(l) = &self.layout else {
+            return Rc::new([]);
+        };
+        let rect = |id| l.by_source(id).map(|b| [b.x, b.y, b.w, b.h]);
+        if let Some(r) = self.resize.as_ref().filter(|r| r.snap) {
+            let Some(n) = rect(r.node) else {
+                return Rc::new([]);
+            };
+            let sibs: Vec<[f32; 4]> = self
+                .snap_boxes(r.node, l)
+                .into_iter()
+                .filter_map(|(b, sibling)| sibling.then_some(b))
+                .collect();
+            return snap::gaps(n, &sibs).into();
+        }
+        if !self.alt {
+            return Rc::new([]);
+        }
+        let Some(sel) = self.selected else {
+            return Rc::new([]);
+        };
+        let target = self
+            .hovered
+            .filter(|h| *h != sel)
+            .or_else(|| self.doc().node(sel).and_then(|n| n.parent));
+        match (rect(sel), target.and_then(rect)) {
+            (Some(n), Some(t)) => snap::measure(n, t).into(),
+            _ => Rc::new([]),
+        }
     }
 
     fn text_start(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -3136,7 +3173,8 @@ impl Studio {
 }
 
 impl Render for Studio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.alt = window.modifiers().alt;
         if !self.fitted && self.layout.is_some() && self.canvas_bounds.get().size.width > px(0.) {
             self.fit();
         }
@@ -3149,6 +3187,7 @@ impl Render for Studio {
             also: self.also.as_slice().into(),
             marquee: self.marquee,
             guides: self.snap_guides(),
+            gaps: self.measured_gaps(),
             hovered: hov,
             drop: self
                 .drag
@@ -3213,6 +3252,12 @@ impl Render for Studio {
                 self.edit.is_none() && self.rename.is_none() && self.text_edit.is_none(),
                 |d| d.key_context("Studio"),
             )
+            .on_modifiers_changed(cx.listener(|s, e: &gpui::ModifiersChangedEvent, _, cx| {
+                if s.alt != e.modifiers.alt {
+                    s.alt = e.modifiers.alt;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|s, _: &SelectPrev, _, cx| s.select_step(-1, cx)))
             .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.select_step(1, cx)))
             .on_action(cx.listener(|s, _: &Collapse, _, cx| s.fold(false, cx)))
