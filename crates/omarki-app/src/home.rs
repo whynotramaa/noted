@@ -63,8 +63,6 @@ pub struct Home {
     catalog: Vec<Family>,
     /// The weight every specimen on the Fonts page is drawn at.
     weight: u16,
-    /// Fonts page filter: all, used in the workspace, added to it.
-    filter: usize,
     /// A drag on the weight control: where it started and the weight it started from.
     scrub: Option<(gpui::Pixels, u16)>,
     /// The font card under the pointer, where the pointer is, and what the card's pill says.
@@ -86,9 +84,6 @@ fn load_catalog(root: PathBuf, cx: &mut Context<Home>) -> Task<()> {
 }
 
 impl EventEmitter<Open> for Home {}
-
-/// What every font card is set in: a pangram, so each letter of the alphabet shows its shape.
-const SPECIMEN: &str = "Sphinx of black quartz, judge my vow.";
 
 /// "just now", "4 min ago", "3 h ago", "2 days ago".
 pub fn ago(secs: u64) -> String {
@@ -209,7 +204,6 @@ impl Home {
             ),
             catalog: Vec::new(),
             weight: 400,
-            filter: 0,
             scrub: None,
             follow: None,
             root: workspace_root(),
@@ -685,10 +679,69 @@ impl Home {
         }
     }
 
-    /// One family: a pangram set in it at the page's weight, in a frame of fixed height so every
-    /// card in the grid matches; under it the name, what it's for here, and a pip per CSS weight,
-    /// filled where the family has one. Clicking a pip sets the page's weight.
-    fn font_card(
+    /// The index's column widths, from tokens: number, specimen cell, weights, notes, source,
+    /// and a slot for the remove button so every row lines up whether it has one or not.
+    fn columns(&self) -> [gpui::Pixels; 6] {
+        let th = &self.th;
+        let unit = th.space("24");
+        [
+            th.space("12"),
+            unit,
+            unit * 1.25,
+            unit * 2.,
+            unit,
+            th.size("control-sm"),
+        ]
+    }
+
+    /// The row of small column labels over the index.
+    fn index_header(&self) -> AnyElement {
+        let th = &self.th;
+        let [num, cell, weights, notes, source, slot] = self.columns();
+        let cap = |w: Option<gpui::Pixels>, text: &'static str| {
+            div()
+                .when_some(w, |d, w| d.w(w).flex_none())
+                .when(w.is_none(), |d| d.flex_1())
+                .t(th, "caption")
+                .text_color(th.color("text-tertiary"))
+                .child(text)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(th.space("4"))
+            .pb(th.space("2"))
+            .child(cap(Some(num), "No."))
+            .child(cap(Some(cell), "Specimen"))
+            .child(cap(None, "Family"))
+            .child(cap(Some(weights), "Weights"))
+            .child(cap(Some(notes), "Notes"))
+            .child(cap(Some(source), "Source"))
+            .child(div().w(slot).flex_none())
+            .into_any_element()
+    }
+
+    /// A group's title on a solid band, as an index's section break.
+    fn band(&self, title: &'static str, count: usize) -> AnyElement {
+        let th = &self.th;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(th.size("control-sm"))
+            .px(th.space("3"))
+            .mt(th.space("6"))
+            .bg(th.color("text-primary"))
+            .text_color(th.color("text-inverse"))
+            .child(div().t(th, "label").child(title))
+            .child(div().t(th, "caption").child(count.to_string()))
+            .into_any_element()
+    }
+
+    /// One family as an index row: its number, a specimen cell, its name set in itself at the
+    /// page's weight, a pip per CSS weight (filled where it has one; click to switch), a note
+    /// and where it comes from. Every row is the same height, ruled off from the next.
+    fn font_row(
         &self,
         i: usize,
         name: &str,
@@ -697,6 +750,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let th = &self.th;
+        let [num, cell, wcol, ncol, scol, slot] = self.columns();
         let key: SharedString = format!("font-{i}").into();
         let hot = self.motion.is_hot(&key);
         let weights: Vec<u16> = fam
@@ -708,22 +762,33 @@ impl Home {
             .copied()
             .min_by_key(|w| w.abs_diff(self.weight))
             .unwrap_or(self.weight);
-        let spec = th.text("h1");
         let missing = fam.is_none();
-        let mut status: Vec<String> = Vec::new();
-        let mut tone = "text-tertiary";
-        match (missing, used, fam.is_some_and(|f| !f.added.is_empty())) {
-            (true, n, _) => {
-                status.push(format!("Missing · used in {}", files(n)));
-                tone = "danger";
+        let (note, tone) = match (fam, used) {
+            (None, n) => (format!("Missing · used in {}", files(n)), "danger"),
+            (Some(_), n) if n > 0 => (format!("Used in {}", files(n)), "text-secondary"),
+            (Some(f), _) if !f.added.is_empty() => ("Added here".to_string(), "text-secondary"),
+            (Some(f), _) => {
+                let mut v = vec![plural(f.weights.len(), "weight")];
+                if f.italic {
+                    v.push("italic".into());
+                }
+                if f.mono {
+                    v.push("mono".into());
+                }
+                (v.join(" · "), "text-tertiary")
             }
-            (_, 0, true) => status.push("Added".into()),
-            (_, 0, _) => {}
-            (_, n, _) => status.push(format!("Used in {}", files(n))),
-        }
-        if !missing && shown != self.weight {
-            status.push(format!("{} instead", weight_name(shown)));
-        }
+        };
+        let note = if !missing && shown != self.weight {
+            format!("{note} · {} instead", weight_name(shown))
+        } else {
+            note
+        };
+        let source = match fam {
+            None => "—",
+            Some(f) if !f.added.is_empty() => "Workspace",
+            Some(f) if f.bundled => "Omarki",
+            Some(_) => "System",
+        };
         let mut pips = Vec::new();
         for w in (100..=900).step_by(100) {
             let has = weights.contains(&w);
@@ -773,99 +838,103 @@ impl Home {
                 },
             )
         });
+        let family = |d: gpui::Div| {
+            d.font_weight(gpui::FontWeight(shown as f32))
+                .when(!missing, |d| {
+                    d.font_family(SharedString::from(name.to_string()))
+                })
+                .text_color(if missing {
+                    th.color("text-tertiary")
+                } else {
+                    th.color("text-primary")
+                })
+        };
+        let (big, glyph) = (th.text("h1"), th.text("h2"));
         let label = fam.map(offer);
         let el = div()
             .id(gpui::ElementId::Name(key.clone()))
             .flex()
-            .flex_col()
-            .rounded(th.comp_px("card", "radius"))
-            .border(th.border_width("thin"))
-            .border_color(if hot {
-                th.comp_color("card", "border-hover")
-            } else {
-                th.comp_color("card", "border")
-            })
+            .items_center()
+            .gap(th.space("4"))
+            .h(th.space("20"))
+            .border_b(th.border_width("thin"))
+            .border_color(th.color("border-default"))
             .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
                 s.follow = label.clone().map(|l| (i, e.position, l));
                 cx.notify();
             }))
             .child(
                 div()
-                    .h(gpui::px(spec.line * 3.))
-                    .m(th.space("5"))
-                    .mb(th.space("4"))
-                    .overflow_hidden()
-                    .text_size(gpui::px(spec.size))
-                    .line_height(gpui::px(spec.line))
-                    .font_weight(gpui::FontWeight(shown as f32))
-                    .when(!missing, |d| {
-                        d.font_family(SharedString::from(name.to_string()))
-                    })
-                    .text_color(if missing {
-                        th.color("text-tertiary")
-                    } else {
-                        th.color("text-primary")
-                    })
-                    .child(SPECIMEN),
+                    .w(num)
+                    .flex_none()
+                    .pl(th.space("3"))
+                    .t(th, "label")
+                    .font_features(th.features("numeric"))
+                    .text_color(th.color("text-secondary"))
+                    .child(format!("{:02}", i + 1)),
+            )
+            .child(
+                family(
+                    div()
+                        .w(cell)
+                        .h(th.space("14"))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        // Outlined, not filled: any fill matches the hover tint in one theme.
+                        .border(th.border_width("thin"))
+                        .border_color(th.color("border-default"))
+                        .text_size(gpui::px(glyph.size))
+                        .line_height(gpui::px(glyph.line)),
+                )
+                .child("Ag"),
+            )
+            .child(
+                family(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(gpui::px(big.size))
+                        .line_height(gpui::px(big.line)),
+                )
+                .child(name.to_string()),
             )
             .child(
                 div()
+                    .w(wcol)
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(th.space("3"))
-                    .px(th.space("5"))
-                    .py(th.space("3-5"))
-                    .border_t(th.border_width("thin"))
-                    .border_color(th.color("border-subtle"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .t(th, "label")
-                                    .text_color(th.color("text-primary"))
-                                    .child(name.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .t(th, "caption")
-                                    .text_color(th.color(tone))
-                                    // A non-breaking space keeps every footer the same height.
-                                    .child(if status.is_empty() {
-                                        "\u{a0}".to_string()
-                                    } else {
-                                        status.join(" · ")
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(th.space("2"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(th.space("1"))
-                                    .children(pips),
-                            )
-                            .children(trash),
-                    ),
-            );
+                    .gap(th.space("1"))
+                    .children(pips),
+            )
+            .child(
+                div()
+                    .w(ncol)
+                    .flex_none()
+                    .truncate()
+                    .t(th, "caption")
+                    .text_color(th.color(tone))
+                    .child(note),
+            )
+            .child(
+                div()
+                    .w(scol)
+                    .flex_none()
+                    .t(th, "caption")
+                    .text_color(th.color("text-secondary"))
+                    .child(source),
+            )
+            .child(div().w(slot).flex_none().children(trash));
         self.motion.bg(
             self.motion.hoverable(el, key.clone()),
             key,
             if hot {
                 th.color("bg-hover")
             } else {
-                th.comp_color("card", "bg")
+                gpui::transparent_black()
             },
         )
     }
@@ -988,59 +1057,52 @@ impl Home {
     }
 
     fn fonts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let th = &self.th;
         let find = |n: &str| self.catalog.iter().find(|f| f.name.eq_ignore_ascii_case(n));
-        // Families the files use come first, most used first, missing ones included; then
-        // added families; then everything else on this computer, A to Z.
-        let mut list: Vec<(String, Option<&Family>, usize)> = self
+        // In use first (most used first, missing included), then added here, then the rest
+        // of this computer A to Z. Numbers run on across the groups, as in a printed index.
+        let used: Vec<(String, Option<&Family>, usize)> = self
             .used
             .iter()
             .filter(|(f, _)| !crate::ds::fonts::is_generic(f))
             .map(|(f, n)| (f.clone(), find(f), *n))
             .collect();
-        let mut rest: Vec<&Family> = self
+        let taken = |c: &Family| used.iter().any(|(n, _, _)| c.name.eq_ignore_ascii_case(n));
+        let added: Vec<(String, Option<&Family>, usize)> = self
             .catalog
             .iter()
-            .filter(|c| !list.iter().any(|(n, _, _)| c.name.eq_ignore_ascii_case(n)))
+            .filter(|c| !c.added.is_empty() && !taken(c))
+            .map(|f| (f.name.clone(), Some(f), 0))
             .collect();
-        rest.sort_by_key(|f| (f.added.is_empty(), f.name.to_lowercase()));
-        list.extend(rest.into_iter().map(|f| (f.name.clone(), Some(f), 0)));
-        list.retain(|(_, f, n)| match self.filter {
-            1 => *n > 0,
-            2 => f.is_some_and(|f| !f.added.is_empty()),
-            _ => true,
-        });
-        if list.is_empty() {
-            return vec![match self.filter {
-                1 => self.empty(
-                    "file-text",
-                    "No text yet",
-                    "Families your files use show here, flagged when this computer can't draw one.",
-                ),
-                2 => self.empty(
-                    "upload",
-                    "No fonts added",
-                    "Added fonts travel with the workspace, so every file here can use them.",
-                ),
-                _ => self.empty(
-                    "file-text",
-                    "Reading fonts…",
-                    "Looking through this computer's fonts.",
-                ),
-            }];
+        let rest: Vec<(String, Option<&Family>, usize)> = self
+            .catalog
+            .iter()
+            .filter(|c| c.added.is_empty() && !taken(c))
+            .map(|f| (f.name.clone(), Some(f), 0))
+            .collect();
+        if self.catalog.is_empty() {
+            return vec![self.empty(
+                "file-text",
+                "Reading fonts…",
+                "Looking through this computer's fonts.",
+            )];
         }
-        let mut cards = Vec::new();
-        for (i, (name, fam, used)) in list.iter().enumerate() {
-            cards.push(self.font_card(i, name, *fam, *used, cx));
+        let mut out = vec![self.index_header()];
+        let mut i = 0;
+        for (title, group) in [
+            ("In use", used),
+            ("Added to this workspace", added),
+            ("On this computer", rest),
+        ] {
+            if group.is_empty() {
+                continue;
+            }
+            out.push(self.band(title, group.len()));
+            for (name, fam, n) in group {
+                out.push(self.font_row(i, &name, fam, n, cx));
+                i += 1;
+            }
         }
-        vec![
-            div()
-                .grid()
-                .grid_cols(3)
-                .gap(th.space("3"))
-                .children(cards)
-                .into_any_element(),
-        ]
+        vec![div().flex().flex_col().children(out).into_any_element()]
     }
 
     fn library(&self) -> Vec<AnyElement> {
@@ -1099,28 +1161,6 @@ impl Render for Home {
         };
         let mut actions: Vec<AnyElement> = Vec::new();
         if self.section == 2 {
-            let filter = ui::tabs(
-                &th,
-                &self.motion,
-                "font-filter",
-                &["All", "Used", "Added"],
-                self.filter,
-                {
-                    let this = cx.entity().downgrade();
-                    move |i, _, cx| {
-                        let _ = this.update(cx, |s, cx| {
-                            s.filter = i;
-                            cx.notify();
-                        });
-                    }
-                },
-            );
-            actions.push(
-                div()
-                    .w(th.space("24") * 2.5)
-                    .child(filter)
-                    .into_any_element(),
-            );
             actions.push(self.weight_control(cx));
             let add = ui::button(
                 &th,

@@ -115,6 +115,9 @@ pub struct Family {
     /// Weights rounded to the CSS hundreds, 100 to 900.
     pub weights: std::collections::BTreeSet<u16>,
     pub italic: bool,
+    pub mono: bool,
+    /// Ships with Omarki rather than the system or the workspace.
+    pub bundled: bool,
     pub added: Vec<PathBuf>,
 }
 
@@ -140,6 +143,12 @@ pub fn catalog(workspace: &std::path::Path) -> Vec<Family> {
         });
         f.weights.insert(bucket(face.weight.0));
         f.italic |= face.style != fontdb::Style::Normal;
+        f.mono |= face.monospaced;
+        if let fontdb::Source::File(p) = &face.source
+            && p.starts_with(dir())
+        {
+            f.bundled = true;
+        }
         if let fontdb::Source::File(p) = &face.source
             && p.starts_with(&mine)
             && !f.added.contains(p)
