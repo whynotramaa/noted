@@ -1652,6 +1652,21 @@ impl Studio {
         computed: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.field_with(label, key, step, value, computed, None, cx)
+    }
+
+    /// A field with a colour swatch after its label, for fills and colours.
+    #[allow(clippy::too_many_arguments)]
+    fn field_with(
+        &self,
+        label: &'static str,
+        key: &'static str,
+        step: f32,
+        value: String,
+        computed: String,
+        swatch: Option<gpui::Hsla>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let th = &self.th;
         let scrubbing = self.scrub.as_ref().is_some_and(|s| s.key == key);
         let editing = self.edit.as_ref().filter(|e| e.key == key);
@@ -1771,6 +1786,9 @@ impl Studio {
                     )
                     .child(label),
             )
+            .when_some(swatch, |d, c| {
+                d.child(ui::color_swatch(th, c, th.size("icon-sm")))
+            })
             .child(text)
             .into_any_element()
     }
@@ -2029,58 +2047,20 @@ impl Studio {
                                     cx,
                                 ),
                             ),
-                            div()
-                                .flex()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap(th.space("2"))
-                                        .h(th.size("control-sm"))
-                                        .px(th.space("2"))
-                                        .rounded(th.comp_px("input", "radius-sm"))
-                                        .bg(th.comp_color("input", "bg"))
-                                        .border(th.border_width("thin"))
-                                        .border_color(th.comp_color("input", "border"))
-                                        .child(
-                                            div()
-                                                .t(th, "caption")
-                                                .text_color(th.color("text-tertiary"))
-                                                .child("Fill"),
-                                        )
-                                        .when_some(swatch, |d, f| {
-                                            d.child(ui::color_swatch(
-                                                th,
-                                                match f {
-                                                    omarki_layout::paint::Fill::Solid(c) => {
-                                                        canvas::hsla(c)
-                                                    }
-                                                    omarki_layout::paint::Fill::Linear {
-                                                        from,
-                                                        ..
-                                                    } => canvas::hsla(from),
-                                                },
-                                                th.size("icon-sm"),
-                                            ))
-                                        })
-                                        .child(
-                                            div()
-                                                .t(th, "body-sm")
-                                                .text_color(if fill.is_empty() {
-                                                    th.comp_color("input", "placeholder")
-                                                } else {
-                                                    th.comp_color("input", "fg")
-                                                })
-                                                .truncate()
-                                                .child(if fill.is_empty() {
-                                                    "None".to_string()
-                                                } else {
-                                                    fill
-                                                }),
-                                        ),
-                                )
-                                .into_any_element(),
+                            self.field_with(
+                                "Fill",
+                                "background",
+                                0.0,
+                                fill,
+                                "None".into(),
+                                swatch.map(|f| match f {
+                                    omarki_layout::paint::Fill::Solid(c) => canvas::hsla(c),
+                                    omarki_layout::paint::Fill::Linear { from, .. } => {
+                                        canvas::hsla(from)
+                                    }
+                                }),
+                                cx,
+                            ),
                         ],
                     )
                     .into_any_element(),
@@ -2121,12 +2101,13 @@ impl Studio {
                                         computed("line-height"),
                                         cx,
                                     ),
-                                    self.field(
+                                    self.field_with(
                                         "Colour",
                                         "color",
                                         0.0,
                                         css(&n, "color"),
                                         computed("color"),
+                                        run.as_ref().map(|r| canvas::hsla(r.color)),
                                         cx,
                                     ),
                                 ),
