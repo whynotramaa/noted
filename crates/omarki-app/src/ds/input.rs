@@ -37,6 +37,8 @@ impl LineEdit {
 
     /// `key` is GPUI's key name, `typed` the character it produces, if any.
     pub fn key(&mut self, key: &str, typed: Option<&str>, shift: bool, ctrl: bool) -> Outcome {
+        // Some platforms report the space bar by name only.
+        let typed = typed.or((key == "space").then_some(" "));
         let n = self.text.chars().count();
         match key {
             "enter" | "tab" => return Outcome::Commit,
@@ -87,6 +89,18 @@ impl LineEdit {
         Outcome::Edit
     }
 
+    /// Inserts text at the caret, replacing everything if it is all selected.
+    pub fn insert(&mut self, t: &str) {
+        if self.all {
+            self.text.clear();
+            self.caret = 0;
+            self.all = false;
+        }
+        let at = self.byte(self.caret);
+        self.text.insert_str(at, t);
+        self.caret += t.chars().count();
+    }
+
     /// Text before and after the caret, for drawing it.
     pub fn split(&self) -> (&str, &str) {
         self.text.split_at(self.byte(self.caret))
@@ -127,6 +141,15 @@ mod tests {
         assert_eq!(e.key("escape", None, false, false), Outcome::Cancel);
         assert_eq!(e.key("c", Some("c"), false, true), Outcome::Edit);
         assert_eq!(e.text, "1", "ctrl chords never type");
+    }
+
+    #[test]
+    fn space_types_even_without_a_key_char() {
+        let mut e = LineEdit::new("");
+        typed(&mut e, "a");
+        e.key("space", None, false, false);
+        typed(&mut e, "b");
+        assert_eq!(e.text, "a b");
     }
 
     #[test]

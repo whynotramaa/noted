@@ -1446,6 +1446,14 @@ export const tokens = {
         "value": "var(--text-on-accent)",
         "source": "{color.text-on-accent}"
       },
+      "text-selection": {
+        "value": "var(--accent-soft)",
+        "source": "{color.accent-soft}"
+      },
+      "caret-width": {
+        "value": "var(--border-width-strong)",
+        "source": "{border-width.strong}"
+      },
       "selection-width": {
         "value": "var(--border-width-strong)",
         "source": "{border-width.strong}"

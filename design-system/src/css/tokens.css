@@ -453,6 +453,8 @@
   --accordion-gap: var(--space-0);
   --canvas-selection: var(--accent);
   --canvas-selection-fg: var(--text-on-accent);
+  --canvas-text-selection: var(--accent-soft);
+  --canvas-caret-width: var(--border-width-strong);
   --canvas-selection-width: var(--border-width-strong);
   --canvas-hover-width: var(--border-width-thin);
   --canvas-handle-size: 7px;

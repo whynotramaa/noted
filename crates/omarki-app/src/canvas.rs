@@ -168,6 +168,8 @@ pub fn hsla(c: omarki_core::Color) -> Hsla {
 #[derive(Clone, Copy)]
 pub struct Chrome {
     pub select: Hsla,
+    pub text_sel: Hsla,
+    pub caret_w: Pixels,
     pub select_fg: Hsla,
     pub handle: Hsla,
     pub placeholder: Hsla,
@@ -190,6 +192,8 @@ impl Chrome {
         let l = |k| th.comp_px("canvas", k);
         Chrome {
             select: c("selection"),
+            text_sel: c("text-selection"),
+            caret_w: l("caret-width"),
             select_fg: c("selection-fg"),
             handle: c("handle-bg"),
             placeholder: c("image-placeholder"),
@@ -266,18 +270,31 @@ fn intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Everything drawn over the design: selection, hover, a move's drop target, a text caret.
+#[derive(Clone, Copy, Default)]
+pub struct Overlay {
+    pub selected: Option<NodeId>,
+    pub hovered: Option<NodeId>,
+    pub drop: Option<(NodeId, [f32; 4])>,
+    /// Node being typed into, the caret's byte offset, and whether all of it is selected.
+    pub caret: Option<(NodeId, usize, bool)>,
+}
+
 pub fn paint(
     layout: &LayoutResult,
     view: View,
     clip: Bounds<Pixels>,
-    selected: Option<NodeId>,
-    hovered: Option<NodeId>,
-    drop: Option<(NodeId, [f32; 4])>,
+    o: Overlay,
     chrome: Chrome,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Overlay {
+        selected,
+        hovered,
+        drop,
+        caret,
+    } = o;
     let mut clips: Vec<(usize, Bounds<Pixels>)> = Vec::new();
     for (i, b) in layout.boxes.iter().enumerate() {
         while clips.last().is_some_and(|(d, _)| *d >= b.depth) {
@@ -301,7 +318,26 @@ pub fn paint(
                 ));
             }
             if let Some(p) = &b.paint {
-                paint_box(p, rect, view.zoom, chrome, window, cx);
+                let caret = caret.filter(|c| c.0 == b.source).map(|c| (c.1, c.2));
+                paint_box(p, rect, view.zoom, chrome, caret, window, cx);
+                let empty = p
+                    .text
+                    .as_ref()
+                    .is_none_or(|t| t.runs.iter().all(|r| r.text.is_empty()));
+                if caret.is_some() && empty {
+                    let [it, _, ib, il] = p.inset.map(|v| px(v * view.zoom));
+                    window.paint_quad(quad(
+                        Bounds {
+                            origin: point(rect.origin.x + il, rect.origin.y + it),
+                            size: size(chrome.caret_w, (rect.size.height - it - ib).max(px(1.))),
+                        },
+                        px(0.),
+                        chrome.select,
+                        px(0.),
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
             }
         });
         if i == 0 {
@@ -387,6 +423,7 @@ fn paint_box(
     rect: Bounds<Pixels>,
     zoom: f32,
     chrome: Chrome,
+    caret: Option<(usize, bool)>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -473,7 +510,7 @@ fn paint_box(
             TextAlign::Right | TextAlign::End => gpui::TextAlign::Right,
             _ => gpui::TextAlign::Left,
         };
-        let size = px(first.font_size * zoom);
+        let font_px = px(first.font_size * zoom);
         let mut starts = vec![0];
         starts.extend(
             t.lines
@@ -487,13 +524,54 @@ fn paint_box(
             let (a, b) = (pair[0], (pair[1] - 1).min(text.len()));
             let line_text = text[a..b].trim_end_matches(['\n', ' ']);
             let line_runs = slice_runs(&runs, a, a + line_text.len());
-            if !line_text.is_empty() {
-                let line = window.text_system().shape_line(
-                    SharedString::from(line_text.to_string()),
-                    size,
-                    &line_runs,
-                    None,
-                );
+            let shape = |t: &str, r: &[TextRun], window: &mut Window| {
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(t.to_string()), font_px, r, None)
+            };
+            let line = (!line_text.is_empty()).then(|| shape(line_text, &line_runs, window));
+            let width = line.as_ref().map_or(px(0.), |l| l.width());
+            let left = rect.origin.x
+                + match align {
+                    gpui::TextAlign::Center => (rect.size.width - width) / 2.,
+                    gpui::TextAlign::Right => rect.size.width - width,
+                    _ => px(0.),
+                };
+            if let Some((at, all)) = caret {
+                if all {
+                    window.paint_quad(quad(
+                        Bounds {
+                            origin: point(left, y),
+                            size: size(width.max(chrome.caret_w), line_h),
+                        },
+                        px(0.),
+                        chrome.text_sel,
+                        px(0.),
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                } else if at >= a && (at <= a + line_text.len() || pair[1] > text.len()) {
+                    let end = at.min(a + line_text.len());
+                    let before = &text[a..end];
+                    let x = if before.is_empty() {
+                        px(0.)
+                    } else {
+                        shape(before, &slice_runs(&runs, a, end), window).width()
+                    };
+                    window.paint_quad(quad(
+                        Bounds {
+                            origin: point(left + x - chrome.caret_w / 2., y),
+                            size: size(chrome.caret_w, line_h),
+                        },
+                        px(0.),
+                        chrome.select,
+                        px(0.),
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
+            }
+            if let Some(line) = line {
                 let _ = line.paint(
                     point(rect.origin.x, y),
                     line_h,

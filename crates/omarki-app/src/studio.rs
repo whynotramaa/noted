@@ -114,6 +114,15 @@ struct Resize {
     txn: TxnId,
 }
 
+/// Typing into a text layer on the canvas. Every keystroke lands in the doc inside one open
+/// transaction, so the real layout engine shows the result; the whole session is one undo step.
+struct TextEdit {
+    node: NodeId,
+    line: LineEdit,
+    style: Style,
+    txn: TxnId,
+}
+
 /// A press on a layer that becomes a move once the pointer travels a few pixels.
 struct Drag {
     node: NodeId,
@@ -160,6 +169,7 @@ pub struct Studio {
     over_handle: Option<(f32, f32)>,
     rename: Option<(NodeId, LineEdit)>,
     drag: Option<Drag>,
+    text_edit: Option<TextEdit>,
     layers_scroll: UniformListScrollHandle,
     text: Arc<GpuiText>,
 }
@@ -267,6 +277,7 @@ impl Studio {
             over_handle: None,
             rename: None,
             drag: None,
+            text_edit: None,
             layers_scroll: UniformListScrollHandle::new(),
             text: Arc::new(GpuiText::new(cx.text_system().clone())),
         };
@@ -706,6 +717,75 @@ impl Studio {
         }
     }
 
+    fn text_start(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(NodeKind::Text { runs }) = self.doc().node(id).map(|n| n.kind.clone()) else {
+            return;
+        };
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        let style = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+        let txn = self.editor.begin(self.me.clone(), "Edit text".to_string());
+        self.text_edit = Some(TextEdit {
+            node: id,
+            line: LineEdit::new(&text),
+            style,
+            txn,
+        });
+        self.drag = None;
+        window.focus(&self.edit_focus, cx);
+        cx.notify();
+    }
+
+    fn text_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = &self.text_edit else { return };
+        let op = Op::SetKind {
+            id: t.node,
+            kind: NodeKind::Text {
+                runs: vec![omarki_core::TextRun {
+                    text: t.line.text.clone(),
+                    style: t.style.clone(),
+                }],
+            },
+        };
+        if self.editor.apply(t.txn, op).is_ok() {
+            self.changed(cx);
+        }
+    }
+
+    fn text_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.text_edit.take() {
+            if t.line.text.trim().is_empty() {
+                let _ = self.editor.rollback(t.txn);
+            } else {
+                let _ = self.editor.commit(t.txn);
+            }
+            self.changed(cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn text_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = &mut self.text_edit else { return };
+        let k = &e.keystroke;
+        cx.stop_propagation();
+        if k.key == "enter" && k.modifiers.shift {
+            t.line.insert("\n");
+            self.text_apply(cx);
+            return;
+        }
+        let before = t.line.text.clone();
+        match t.line.key(
+            &k.key,
+            k.key_char.as_deref(),
+            k.modifiers.shift,
+            k.modifiers.control,
+        ) {
+            Outcome::Commit | Outcome::Cancel => self.text_end(window, cx),
+            _ if t.line.text != before => self.text_apply(cx),
+            _ => cx.notify(),
+        }
+    }
+
     fn drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
         let moved = e.position - d.start;
@@ -743,6 +823,19 @@ impl Studio {
     }
 
     fn canvas_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = &self.text_edit {
+            let (x, y) = self.view().to_design(e.position);
+            let inside = self
+                .layout
+                .as_ref()
+                .and_then(|l| l.by_source(t.node))
+                .is_some_and(|b| x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+            if inside {
+                cx.stop_propagation();
+                return;
+            }
+            self.text_end(window, cx);
+        }
         window.focus(&self.focus, cx);
         if self.tool == Tool::Select
             && e.button == MouseButton::Left
@@ -772,11 +865,29 @@ impl Studio {
         };
         let (x, y) = self.view().to_design(e.position);
         match self.tool {
-            Tool::Frame | Tool::Text => self.place((x, y), cx),
+            Tool::Frame => self.place((x, y), cx),
+            Tool::Text => {
+                self.place((x, y), cx);
+                if let Some(id) = self.selected {
+                    self.text_start(id, window, cx);
+                    cx.stop_propagation();
+                }
+            }
             _ => {
                 let hit = canvas::hit(&layout, x, y)
                     .filter(|id| Some(*id) != layout.boxes.first().map(|b| b.source));
                 self.select(hit, cx);
+                if e.click_count >= 2
+                    && let Some(id) = hit
+                    && matches!(
+                        self.doc().node(id).map(|n| &n.kind),
+                        Some(NodeKind::Text { .. })
+                    )
+                {
+                    self.text_start(id, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 self.drag = hit.map(|node| Drag {
                     node,
                     start: e.position,
@@ -2086,12 +2197,20 @@ impl Render for Studio {
         let layout = self.layout.clone();
         let view = self.view();
         let (sel, hov, chrome) = (self.selected, self.hovered, self.chrome);
-        let drop = self
-            .drag
-            .as_ref()
-            .filter(|d| d.active)
-            .and_then(|d| d.target)
-            .map(|(p, _, bar)| (p, bar));
+        let overlay = canvas::Overlay {
+            selected: sel,
+            hovered: hov,
+            drop: self
+                .drag
+                .as_ref()
+                .filter(|d| d.active)
+                .and_then(|d| d.target)
+                .map(|(p, _, bar)| (p, bar)),
+            caret: self
+                .text_edit
+                .as_ref()
+                .map(|t| (t.node, t.line.split().0.len(), t.line.all)),
+        };
         let bounds_cell = self.canvas_bounds.clone();
         let entity = cx.entity().downgrade();
         let corner = self
@@ -2118,6 +2237,11 @@ impl Render for Studio {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::canvas_down))
             .on_mouse_move(cx.listener(Self::canvas_move))
             .on_scroll(cx.listener(Self::wheel))
+            .when(self.text_edit.is_some(), |d| {
+                d.track_focus(&self.edit_focus)
+                    .on_key_down(cx.listener(Self::text_key))
+                    .cursor(CursorStyle::IBeam)
+            })
             .child(
                 canvas(
                     move |b, _, cx| {
@@ -2128,16 +2252,17 @@ impl Render for Studio {
                     },
                     move |b, _, window, cx| {
                         if let Some(l) = &layout {
-                            canvas::paint(l, view, b, sel, hov, drop, chrome, window, cx);
+                            canvas::paint(l, view, b, overlay, chrome, window, cx);
                         }
                     },
                 )
                 .size_full(),
             );
         div()
-            .when(self.edit.is_none() && self.rename.is_none(), |d| {
-                d.key_context("Studio")
-            })
+            .when(
+                self.edit.is_none() && self.rename.is_none() && self.text_edit.is_none(),
+                |d| d.key_context("Studio"),
+            )
             .on_action(cx.listener(|s, _: &SelectPrev, _, cx| s.select_step(-1, cx)))
             .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.select_step(1, cx)))
             .on_action(cx.listener(|s, _: &Collapse, _, cx| s.fold(false, cx)))
