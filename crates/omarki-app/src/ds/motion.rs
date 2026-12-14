@@ -132,6 +132,44 @@ impl Motion {
     }
 }
 
+impl Motion {
+    /// An element whose colour eases to `target` whenever it changes. `build` draws the element in
+    /// a given colour, so colours baked into children (icons) animate too.
+    pub fn tint(
+        &self,
+        key: SharedString,
+        target: Hsla,
+        build: impl Fn(Hsla) -> Stateful<Div> + 'static,
+    ) -> AnyElement {
+        let pair = (target, None);
+        let (from, generation) = {
+            let mut i = self.inner.borrow_mut();
+            let e = i.entries.entry(key.clone()).or_insert(Entry {
+                from: pair,
+                to: pair,
+                generation: 0,
+            });
+            if e.to != pair {
+                e.from = e.to;
+                e.to = pair;
+                e.generation += 1;
+            }
+            (e.from.0, e.generation)
+        };
+        if generation == 0 || from == target {
+            return build(target).into_any_element();
+        }
+        let ease = self.ease.clone();
+        build(from)
+            .with_animation(
+                SharedString::from(format!("{key}#{generation}")),
+                Animation::new(self.dur).with_easing(move |t| ease(t)),
+                move |_, t| build(mix(from, target, t)),
+            )
+            .into_any_element()
+    }
+}
+
 /// `cubic-bezier(x1, y1, x2, y2)` as an easing function, solved like the browser does.
 pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Clone {
     move |t: f32| {

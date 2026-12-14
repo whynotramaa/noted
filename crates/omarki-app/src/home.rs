@@ -658,8 +658,9 @@ impl Home {
         } else {
             out.push(
                 div()
-                    .flex()
-                    .flex_col()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_x(th.space("6"))
                     .children(self.used.iter().map(|(f, n)| {
                         let generic = crate::ds::fonts::is_generic(f);
                         let ok = generic || has(f);
@@ -699,8 +700,9 @@ impl Home {
         } else {
             out.push(
                 div()
-                    .flex()
-                    .flex_col()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_x(th.space("6"))
                     .children(self.added.iter().enumerate().map(|(i, p)| {
                         let path = p.clone();
                         let file = p
@@ -732,8 +734,9 @@ impl Home {
         ));
         out.push(
             div()
-                .flex()
-                .flex_col()
+                .grid()
+                .grid_cols(2)
+                .gap_x(th.space("6"))
                 .children(self.installed.iter().map(|f| {
                     let used = self
                         .used

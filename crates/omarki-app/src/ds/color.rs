@@ -59,6 +59,11 @@ impl Hsva {
         .rgba()
     }
 
+    /// `#rrggbb`, alpha left out.
+    pub fn hex(self) -> String {
+        Hsva { a: 1.0, ..self }.css()
+    }
+
     /// `#rrggbb` when opaque, `rgba(r, g, b, a)` otherwise.
     pub fn css(self) -> String {
         let [r, g, b] = self

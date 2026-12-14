@@ -124,7 +124,7 @@ export const ICON_NAMES = {
   // Studio tools and canvas.
   undo: ["arrows-rotate-ccw", null],
   redo: ["arrows-rotate-cw", null],
-  frame: ["indicators-square-stop", null],
+  frame: ["layouts-grid-3x3", null],
   rows: ["layouts-panel-top", null],
   ellipse: ["indicators-circle-dot", null],
   text: ["layouts-menu", null],

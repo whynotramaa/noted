@@ -1469,68 +1469,46 @@ impl Studio {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let th = &self.th;
-        let mix = th.tone_mix();
         div()
             .flex()
             .flex_none()
             .items_center()
             .h(th.layout("toolbar-height"))
             .px(th.space("3"))
-            .gap(th.space("2"))
+            .gap(th.space("4"))
             .bg(th.color("bg-app"))
             .border_b(th.border_width("thin"))
             .border_color(th.color("border-subtle"))
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap(th.space("2"))
-                    .w(th.layout("sidebar-width") - th.space("3"))
+                    .gap(th.space("1"))
+                    .child(ui::icon_button(
+                        th,
+                        &self.motion,
+                        "go-home",
+                        "home",
+                        false,
+                        cx.listener(|s, _, _, cx| cx.emit(GoHome(s.th.mode))),
+                    ))
                     .child(
                         div()
-                            .id("go-home")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(th.size("control-sm"))
-                            .rounded(th.radius("md"))
-                            .bg(th.color("action-primary"))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|s, _, _, cx| cx.emit(GoHome(s.th.mode))))
-                            .child(icon(
-                                "layers",
-                                th.size("icon-sm"),
-                                th.color("text-on-accent"),
-                                mix,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .t(th, "label")
-                                    .text_color(th.color("text-primary"))
-                                    .child(self.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .t(th, "micro")
-                                    .text_color(th.color("text-tertiary"))
-                                    .child("Omarki Studio"),
-                            ),
+                            .min_w_0()
+                            .truncate()
+                            .t(th, "label")
+                            .text_color(th.color("text-primary"))
+                            .child(self.title.clone()),
                     ),
             )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(th.space("1"))
-                    .p(th.space("0-5"))
-                    .rounded(th.radius("lg"))
-                    .border(th.border_width("thin"))
-                    .border_color(th.color("border-subtle"))
+                    .gap(th.space("0-5"))
                     .children(TOOLS.iter().map(|(t, name, _)| {
                         let t = *t;
                         ui::icon_button(
@@ -1543,63 +1521,70 @@ impl Studio {
                         )
                     })),
             )
-            .child(div().flex_1())
-            .child(ui::icon_button(
-                th,
-                &self.motion,
-                "undo",
-                "undo",
-                false,
-                cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx)),
-            ))
-            .child(ui::icon_button(
-                th,
-                &self.motion,
-                "redo",
-                "redo",
-                false,
-                cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx)),
-            ))
             .child(
                 div()
-                    .w(th.border_width("thin"))
-                    .h(th.size("icon-lg"))
-                    .bg(th.color("border-default")),
-            )
-            .child(
-                div()
-                    .t(th, "caption")
-                    .text_color(th.color("text-secondary"))
-                    .min_w(th.space("12"))
                     .flex()
-                    .justify_center()
-                    .child(format!("{}%", (self.zoom * 100.0).round())),
+                    .flex_1()
+                    .justify_end()
+                    .items_center()
+                    .gap(th.space("2"))
+                    .child(ui::icon_button(
+                        th,
+                        &self.motion,
+                        "undo",
+                        "undo",
+                        false,
+                        cx.listener(|s, _, w, cx| s.undo(&Undo, w, cx)),
+                    ))
+                    .child(ui::icon_button(
+                        th,
+                        &self.motion,
+                        "redo",
+                        "redo",
+                        false,
+                        cx.listener(|s, _, w, cx| s.redo(&Redo, w, cx)),
+                    ))
+                    .child(
+                        div()
+                            .w(th.border_width("thin"))
+                            .h(th.size("icon-lg"))
+                            .bg(th.color("border-default")),
+                    )
+                    .child(
+                        div()
+                            .t(th, "caption")
+                            .text_color(th.color("text-secondary"))
+                            .min_w(th.space("12"))
+                            .flex()
+                            .justify_center()
+                            .child(format!("{}%", (self.zoom * 100.0).round())),
+                    )
+                    .child(ui::icon_button(
+                        th,
+                        &self.motion,
+                        "theme",
+                        if th.mode == Mode::Dark { "moon" } else { "sun" },
+                        false,
+                        cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
+                    ))
+                    .child(self.presence())
+                    .child(ui::button(
+                        th,
+                        &self.motion,
+                        "export",
+                        "Export",
+                        Some("download"),
+                        Variant::Secondary,
+                    ))
+                    .child(ui::button(
+                        th,
+                        &self.motion,
+                        "share",
+                        "Share",
+                        Some("share"),
+                        Variant::Primary,
+                    )),
             )
-            .child(ui::icon_button(
-                th,
-                &self.motion,
-                "theme",
-                if th.mode == Mode::Dark { "moon" } else { "sun" },
-                false,
-                cx.listener(|s, _, w, cx| s.toggle_theme(&ToggleTheme, w, cx)),
-            ))
-            .child(self.presence())
-            .child(ui::button(
-                th,
-                &self.motion,
-                "export",
-                "Export",
-                Some("download"),
-                Variant::Secondary,
-            ))
-            .child(ui::button(
-                th,
-                &self.motion,
-                "share",
-                "Share",
-                Some("share"),
-                Variant::Primary,
-            ))
     }
 
     /// Everyone who has edited this file in this session, as Inkfolk avatars seeded by their IDs:
@@ -1765,6 +1750,8 @@ impl Studio {
         let assets = (!on_layers).then(|| self.assets());
         let rows = self.rows.clone();
         let count = rows.len();
+        // Every layer on the page, folded or not, the same number the status bar shows.
+        let total = self.doc().subtree(self.page).len().saturating_sub(1);
         let selected = self.selected;
         let also = self.also.clone();
         let hovered = self.hovered;
@@ -1801,7 +1788,7 @@ impl Studio {
                             div()
                                 .t(th, "caption")
                                 .text_color(th.color("text-tertiary"))
-                                .child(format!("{count} layers")),
+                                .child(format!("{total} layers")),
                         ),
                 )
                 .child(
@@ -2023,7 +2010,7 @@ impl Studio {
         let token = value.contains('{');
         let fallback = match key {
             "width" | "height" | "gap" | "padding-inline" | "padding-block" | "border-radius"
-            | "font-size" => {
+            | "font-size" | "letter-spacing" => {
                 format!("{computed}px")
             }
             _ => computed.clone(),
@@ -2214,6 +2201,7 @@ impl Studio {
         let fx = ((at.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
         let fy = ((at.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
         let Some(p) = &mut self.picker else { return };
+        let before = p.hsva.css();
         match part {
             PickPart::Square => {
                 p.hsva.s = fx;
@@ -2221,6 +2209,10 @@ impl Studio {
             }
             PickPart::Hue => p.hsva.h = fx * 360.0,
             PickPart::Alpha => p.hsva.a = fx,
+        }
+        // A click that lands on the colour already set changes nothing, so a token reference stays.
+        if p.hsva.css() == before {
+            return cx.notify();
         }
         self.picker_apply(cx);
     }
@@ -2258,6 +2250,8 @@ impl Studio {
                 .absolute()
                 .size_full()
         };
+        // The knob travels inside its track, inset by half its size, so it never hangs past the edge.
+        // Its white ring gets a thin dark outline so it reads on light and dark colours alike.
         let knob_at = |x: f32, y: f32, fill: gpui::Hsla| {
             div()
                 .absolute()
@@ -2267,9 +2261,24 @@ impl Studio {
                 .mt(-knob / 2.)
                 .size(knob)
                 .rounded_full()
-                .border(ring)
-                .border_color(white)
-                .bg(fill)
+                .border(th.border_width("thin"))
+                .border_color(gpui::black().opacity(0.4))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .border(ring)
+                        .border_color(white)
+                        .bg(fill),
+                )
+        };
+        let travel = |all_sides: bool| {
+            div()
+                .absolute()
+                .left(knob / 2.)
+                .right(knob / 2.)
+                .when(all_sides, |d| d.top(knob / 2.).bottom(knob / 2.))
+                .when(!all_sides, |d| d.top_0().bottom_0())
         };
         let down = |part: PickPart| {
             cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -2305,8 +2314,22 @@ impl Studio {
                         gpui::linear_color_stop(gpui::black(), 1.),
                     ),
                 ))
-                .child(track(|b| &b.square))
-                .child(knob_at(hsva.s, 1.0 - hsva.v, opaque));
+                .child(travel(true).child(track(|b| &b.square)).child(knob_at(
+                    hsva.s,
+                    1.0 - hsva.v,
+                    opaque,
+                )));
+        let hue_of = |h: f32| {
+            gpui::Hsla::from(
+                Hsva {
+                    h,
+                    s: 1.0,
+                    v: 1.0,
+                    a: 1.0,
+                }
+                .rgba(),
+            )
+        };
         // A two-stop gradient per sixth of the wheel, since GPUI gradients take two stops.
         let hue = div()
             .id("pick-hue")
@@ -2315,42 +2338,24 @@ impl Studio {
             .h(bar_h)
             .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, down(PickPart::Hue))
-            .child(
+            .child(div().flex().size_full().children((0..6).map(|i| {
                 div()
-                    .flex()
-                    .size_full()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .children((0..6).map(|i| {
-                        let c = |h: f32| {
-                            gpui::Hsla::from(
-                                Hsva {
-                                    h,
-                                    s: 1.0,
-                                    v: 1.0,
-                                    a: 1.0,
-                                }
-                                .rgba(),
-                            )
-                        };
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .when(i == 0, |d| d.rounded_l_full())
-                            .when(i == 5, |d| d.rounded_r_full())
-                            .bg(gpui::linear_gradient(
-                                90.,
-                                gpui::linear_color_stop(c(i as f32 * 60.), 0.),
-                                gpui::linear_color_stop(c((i + 1) as f32 * 60. - 0.01), 1.),
-                            ))
-                    })),
-            )
-            .child(track(|b| &b.hue))
-            .child(knob_at(
+                    .flex_1()
+                    .h_full()
+                    .when(i == 0, |d| d.rounded_l_full())
+                    .when(i == 5, |d| d.rounded_r_full())
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(hue_of(i as f32 * 60.), 0.),
+                        gpui::linear_color_stop(hue_of((i + 1) as f32 * 60. - 0.01), 1.),
+                    ))
+            })))
+            .child(travel(false).child(track(|b| &b.hue)).child(knob_at(
                 hsva.h / 360.0,
                 0.5,
-                gpui::Hsla::from(hsva.hue_only()),
-            ));
+                hue_of(hsva.h),
+            )));
+        // The bar sits on a neutral ground so even a near-black colour's ramp stays visible.
         let alpha = div()
             .id("pick-alpha")
             .relative()
@@ -2362,28 +2367,58 @@ impl Studio {
                 div()
                     .size_full()
                     .rounded_full()
+                    .bg(th.color("text-tertiary"))
                     .border(th.border_width("thin"))
-                    .border_color(th.color("border-subtle"))
-                    .bg(gpui::linear_gradient(
+                    .border_color(th.color("border-default"))
+                    .child(div().size_full().rounded_full().bg(gpui::linear_gradient(
                         90.,
                         gpui::linear_color_stop(opaque.opacity(0.), 0.),
                         gpui::linear_color_stop(opaque, 1.),
-                    )),
+                    ))),
             )
-            .child(track(|b| &b.alpha))
-            .child(knob_at(hsva.a, 0.5, gpui::Hsla::from(hsva.rgba())));
-        let readout = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .t(th, "body-sm")
-            .font_features(th.features("numeric"))
-            .child(div().text_color(th.color("text-primary")).child(hsva.css()))
-            .child(
-                div()
-                    .text_color(th.color("text-tertiary"))
-                    .child(format!("{}%", (hsva.a * 100.0).round())),
-            );
+            .child(travel(false).child(track(|b| &b.alpha)).child(knob_at(
+                hsva.a,
+                0.5,
+                gpui::Hsla::from(hsva.rgba()),
+            )));
+        // Hex and alpha read like every other value in the panel: boxed, label inside, two to a row.
+        let value_box = |label: &'static str, value: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(th.space("1-5"))
+                .h(th.size("control-sm"))
+                .pl(th.space("2"))
+                .pr(th.space("2-5"))
+                .rounded(th.comp_px("input", "radius-sm"))
+                .bg(th.comp_color("input", "bg"))
+                .border(th.border_width("thin"))
+                .border_color(th.comp_color("input", "border"))
+                .child(
+                    div()
+                        .flex_none()
+                        .t(th, "caption")
+                        .text_color(th.color("text-tertiary"))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .t(th, "body-sm")
+                        .font_features(th.features("numeric"))
+                        .text_color(th.comp_color("input", "fg"))
+                        .child(value),
+                )
+                .into_any_element()
+        };
+        let readout = ui::pair(
+            th,
+            value_box("Hex", hsva.hex()),
+            value_box("Alpha", format!("{}%", (hsva.a * 100.0).round())),
+        );
         // Colours this file already has: its colour tokens first (picked as `{token}` references),
         // then literal values in use, so matching an existing colour is one click.
         let doc = self.doc();
@@ -2407,36 +2442,60 @@ impl Studio {
             }
         }
         used.truncate(24);
-        let used = div().flex().flex_wrap().gap(th.space("1-5")).children(
-            used.into_iter().enumerate().map(|(i, (token, c))| {
-                let hsla = canvas::hsla(c);
-                div()
-                    .id(("pick-used", i))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _: &MouseDownEvent, _, cx| {
-                            match &token {
-                                Some(path) => {
-                                    let value = format!("{{{path}}}");
-                                    s.set_styles(&format!("Use {value}"), &[(key, &value)], cx);
-                                    s.picker_close(cx);
-                                }
-                                None => {
-                                    let c = hsla.to_rgb();
-                                    if let Some(p) = &mut s.picker {
-                                        p.hsva = Hsva::from_rgba(c.r, c.g, c.b, c.a);
+        let current = self
+            .selected
+            .and_then(|id| self.doc().node(id))
+            .and_then(|n| StyleKey::from_css_name(key).and_then(|k| n.style.get_css(k, &Braces)))
+            .unwrap_or_default();
+        let now = {
+            let c = hsva.rgba();
+            [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
+        };
+        let used =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(th.space("1"))
+                .children(used.into_iter().enumerate().map(|(i, (token, c))| {
+                    let hsla = canvas::hsla(c);
+                    let is_current = match &token {
+                        Some(path) => current == format!("{{{path}}}"),
+                        None => !current.starts_with('{') && [c.r, c.g, c.b] == now,
+                    };
+                    div()
+                        .id(("pick-used", i))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _: &MouseDownEvent, _, cx| {
+                                match &token {
+                                    Some(path) => {
+                                        let value = format!("{{{path}}}");
+                                        s.set_styles(&format!("Use {value}"), &[(key, &value)], cx);
+                                        s.picker_close(cx);
                                     }
-                                    s.picker_apply(cx);
-                                    s.picker_end(cx);
+                                    None => {
+                                        let c = hsla.to_rgb();
+                                        if let Some(p) = &mut s.picker {
+                                            p.hsva = Hsva::from_rgba(c.r, c.g, c.b, c.a);
+                                        }
+                                        s.picker_apply(cx);
+                                        s.picker_end(cx);
+                                    }
                                 }
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(ui::color_swatch(th, hsla, th.size("icon-md")))
-            }),
-        );
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .p(th.border_width("strong"))
+                        .rounded(th.radius("sm"))
+                        .border(th.border_width("thin"))
+                        .border_color(if is_current {
+                            th.color("accent")
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .child(ui::color_swatch(th, hsla, th.size("icon-md")))
+                }));
         Some(
             div()
                 .id("picker")
@@ -2452,11 +2511,19 @@ impl Studio {
                 .child(hue)
                 .child(alpha)
                 .child(readout)
-                .child(ui::section(
-                    th,
-                    "In this file",
-                    vec![used.into_any_element()],
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(th.space("2"))
+                        .child(
+                            div()
+                                .t(th, "caption")
+                                .text_color(th.color("text-tertiary"))
+                                .child("In this file"),
+                        )
+                        .child(used),
+                )
                 .into_any_element(),
         )
     }
@@ -2632,8 +2699,9 @@ impl Studio {
                         ("font-size", _, Some(r)) => format!("{}", r.font_size),
                         ("font-weight", _, Some(r)) => format!("{}", r.weight),
                         ("line-height", _, _) => "normal".into(),
+                        ("letter-spacing", _, _) => "0".into(),
                         ("color", _, Some(r)) => {
-                            format!("#{:02X}{:02X}{:02X}", r.color.r, r.color.g, r.color.b)
+                            format!("#{:02x}{:02x}{:02x}", r.color.r, r.color.g, r.color.b)
                         }
                         _ => "–".into(),
                     }
@@ -2645,21 +2713,12 @@ impl Studio {
                         .gap(th.space("2-5"))
                         .px(th.space("4"))
                         .py(th.space("3"))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(th.size("control-md"))
-                                .rounded(th.radius("lg"))
-                                .bg(th.color("accent-wash"))
-                                .child(icon(
-                                    kind_icon(&n),
-                                    th.size("icon-md"),
-                                    th.color("accent"),
-                                    th.tone_mix(),
-                                )),
-                        )
+                        .child(icon(
+                            kind_icon(&n),
+                            th.size("icon-md"),
+                            th.color("accent"),
+                            th.tone_mix(),
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -2865,15 +2924,23 @@ impl Studio {
                                         computed("line-height"),
                                         cx,
                                     ),
-                                    self.field_with(
-                                        "Colour",
-                                        "color",
-                                        0.0,
-                                        css(&n, "color"),
-                                        computed("color"),
-                                        run.as_ref().map(|r| canvas::hsla(r.color)),
+                                    self.field(
+                                        "Letter",
+                                        "letter-spacing",
+                                        0.1,
+                                        css(&n, "letter-spacing"),
+                                        computed("letter-spacing"),
                                         cx,
                                     ),
+                                ),
+                                self.field_with(
+                                    "Colour",
+                                    "color",
+                                    0.0,
+                                    css(&n, "color"),
+                                    computed("color"),
+                                    run.as_ref().map(|r| canvas::hsla(r.color)),
+                                    cx,
                                 ),
                             ]
                             .into_iter()
@@ -2901,7 +2968,7 @@ impl Studio {
 
     fn status(&self) -> impl IntoElement + use<> {
         let th = &self.th;
-        let nodes = self.doc().len();
+        let layers = self.doc().subtree(self.page).len().saturating_sub(1);
         div()
             .flex()
             .flex_none()
@@ -2914,7 +2981,7 @@ impl Studio {
             .border_color(th.color("border-subtle"))
             .t(th, "caption")
             .text_color(th.color("text-tertiary"))
-            .child(format!("{nodes} nodes"))
+            .child(format!("{layers} layers"))
             .child(format!("Layout {:.1} ms", self.layout_ms))
             .child(div().flex_1())
             .child(

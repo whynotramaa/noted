@@ -107,42 +107,38 @@ pub fn icon_button(
     selected: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    // No fill behind icons, ever: rest, hover and selected are told apart by the glyph's colour.
     let id: SharedString = id.into();
-    let hot = m.is_hot(&id);
     let fg = if selected {
+        th.color("accent")
+    } else if m.is_hot(&id) {
         th.color("text-primary")
     } else {
         th.color("icon-secondary")
     };
-    let hover = th.comp_color("button", "ghost-bg-hover");
-    let press = th.color("bg-active");
     let s = th.comp_px("button", "height-sm");
-    let el = div()
-        .id(ElementId::Name(id.clone()))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(s)
-        .rounded(th.comp_px("button", "radius-square"))
-        .border(th.border_width("thin"))
-        .border_color(if selected {
-            th.color("border-default")
-        } else {
-            gpui::transparent_black()
-        })
-        .cursor_pointer()
-        .active(move |d| d.bg(press))
-        .on_click(on_click)
-        .child(icon(name, th.size("icon-sm"), fg, th.tone_mix()));
-    let target = if selected {
-        th.color("bg-selected")
-    } else if hot {
-        hover
-    } else {
-        gpui::transparent_black()
-    };
-    m.bg(m.hoverable(el, id.clone()), id, target)
+    let glyph = th.size("icon-md");
+    let mix = th.tone_mix();
+    let name = name.to_string();
+    let on_click = std::rc::Rc::new(on_click);
+    let key = id.clone();
+    let m2 = m.clone();
+    m.tint(id.clone(), fg, move |c| {
+        let f = on_click.clone();
+        m2.hoverable(
+            div()
+                .id(ElementId::Name(key.clone()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(s)
+                .cursor_pointer()
+                .on_click(move |e, w, cx| f(e, w, cx))
+                .child(icon(&name, glyph, c, mix)),
+            key.clone(),
+        )
+    })
 }
 
 /// `.n-tabs`: a track with a raised indicator on the selected tab.

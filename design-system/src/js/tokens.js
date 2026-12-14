@@ -659,7 +659,7 @@ export const tokens = {
     "margin-mobile": "16px",
     "margin-desktop": "32px",
     "header-height": "56px",
-    "toolbar-height": "44px",
+    "toolbar-height": "52px",
     "sidebar-width": "248px",
     "sidebar-collapsed": "56px",
     "inspector-width": "320px",
