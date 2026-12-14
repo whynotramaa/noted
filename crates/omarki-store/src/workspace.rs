@@ -48,6 +48,28 @@ impl Workspace {
         Workspace::open(&start)
     }
 
+    /// This workspace's stable ID, made once and kept in `.omarki/workspace-id`. Its avatar is
+    /// seeded by it, never by the folder name.
+    pub fn id(&self) -> String {
+        let path = self.root.join(".omarki/workspace-id");
+        if let Ok(id) = std::fs::read_to_string(&path)
+            && id.trim().starts_with("wsp_")
+        {
+            return id.trim().to_string();
+        }
+        let id = format!("wsp_{}", ulid::Ulid::generate());
+        let _ = std::fs::write(&path, &id);
+        id
+    }
+
+    /// The display name: the folder's name.
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Workspace".into())
+    }
+
     pub fn files(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         let mut stack = vec![self.root.clone()];

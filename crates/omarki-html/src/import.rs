@@ -645,12 +645,26 @@ pub fn from_html(html: &str, doc: &Doc) -> ImportResult {
     }
     let body_sel = Selector::parse("body").expect("static selector");
     if let Some(body) = parsed.select(&body_sel).next() {
+        // `body { background; color; font }` belongs to the design: it becomes the root frame.
+        // Its margin is the browser's page inset, not part of the design.
+        let (mut body_style, body_modes) = imp.style_for(&body);
+        body_style.clear(omarki_core::StyleKey::Margin);
+        if !body_modes.is_empty() {
+            imp.warnings
+                .insert("breakpoint styles on `body` were skipped".into());
+        }
         let elems: Vec<ElementRef> = body
             .children()
             .filter_map(ElementRef::wrap)
             .filter(|e| !SKIP.contains(&e.value().name()))
             .collect();
-        if elems.len() == 1
+        if !body_style.is_empty() {
+            let mut root = Node::frame("body");
+            root.style = body_style;
+            let rid = root.id;
+            imp.out.push(root);
+            imp.children(&body, rid);
+        } else if elems.len() == 1
             && body.children().all(|c| {
                 c.value().as_text().is_none_or(|t| t.trim().is_empty())
                     || ElementRef::wrap(c).is_some()
@@ -800,6 +814,35 @@ mod tests {
         assert_eq!(
             parse_selector(".card .btn:hover").unwrap().mode.as_deref(),
             Some("state:hover")
+        );
+    }
+
+    #[test]
+    fn body_styles_become_the_root_frame() {
+        let html = r#"<html><head><style>body{margin:0;background:#111111;color:#eeeeee}</style></head>
+            <body><div class="wrap">hi</div></body></html>"#;
+        let doc = omarki_core::Doc::new("t");
+        let r = from_html(html, &doc);
+        let root = &r.nodes[0];
+        assert_eq!(root.name, "body");
+        let get = |k| root.style.get_css(k, &omarki_core::css::Braces);
+        assert_eq!(
+            get(omarki_core::StyleKey::Background).as_deref(),
+            Some("#111111")
+        );
+        assert_eq!(
+            get(omarki_core::StyleKey::Color).as_deref(),
+            Some("#eeeeee")
+        );
+        assert!(
+            !root.style.is_set(omarki_core::StyleKey::Margin),
+            "the page inset is dropped"
+        );
+
+        let plain = from_html(r#"<body><div class="wrap">hi</div></body>"#, &doc);
+        assert_ne!(
+            plain.nodes[0].name, "body",
+            "no body styles, no extra frame"
         );
     }
 }

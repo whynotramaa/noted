@@ -1,14 +1,18 @@
 mod canvas;
 mod ds;
+mod home;
 mod props;
 mod studio;
 
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    AnyView, App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, prelude::*, px,
+    size,
+};
 use gpui_platform::application;
 use omarki_core::{Doc, Node, NodeId, NodeKind, build};
 
 /// The bundled sample page, imported through the same HTML importer agents and users use.
-fn sample() -> (Doc, NodeId, String) {
+pub fn sample() -> (Doc, NodeId, String) {
     let mut doc = Doc::new("Fieldnote");
     let page = Node::new(NodeKind::Page, "Home");
     let pid = page.id;
@@ -20,34 +24,90 @@ fn sample() -> (Doc, NodeId, String) {
     (doc, pid, "Fieldnote landing".into())
 }
 
-fn open(path: &str) -> Option<(Doc, NodeId, String)> {
-    let (_, editor) = omarki_store::FileStore::open(std::path::Path::new(path)).ok()?;
+pub fn blank() -> (Doc, NodeId, String) {
+    let mut doc = Doc::new("Untitled");
+    let page = Node::new(NodeKind::Page, "Page 1");
+    let pid = page.id;
+    let op = build::insert(&doc, None, None, vec![page]);
+    doc.apply(&op).expect("page");
+    (doc, pid, "Untitled".into())
+}
+
+pub fn open(path: &std::path::Path) -> Option<(Doc, NodeId, String)> {
+    let (_, editor) = omarki_store::FileStore::open(path).ok()?;
     let doc = editor.doc;
     let page = doc
         .pages()
         .into_iter()
         .find(|p| !doc.children(Some(*p)).is_empty())
         .or_else(|| doc.pages().first().copied())?;
-    let name = std::path::Path::new(path)
-        .file_stem()?
-        .to_string_lossy()
-        .into_owned();
+    let name = path.file_stem()?.to_string_lossy().into_owned();
     Some((doc, page, name))
+}
+
+/// Holds whichever screen is up: the start screen, or a file in the studio.
+struct Shell {
+    view: AnyView,
+}
+
+impl Shell {
+    fn home(&mut self, mode: ds::tokens::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let home = cx.new(|cx| home::Home::new(mode, cx));
+        cx.subscribe_in(
+            &home,
+            window,
+            |s, h: &Entity<home::Home>, e: &home::Open, w, cx| {
+                let mode = h.read(cx).mode();
+                let file = match &e.0 {
+                    home::Source::File(p) => open(p),
+                    home::Source::Sample => Some(sample()),
+                    home::Source::Blank => Some(blank()),
+                };
+                if let Some(file) = file {
+                    s.studio(file, mode, w, cx);
+                }
+            },
+        )
+        .detach();
+        self.view = home.into();
+        cx.notify();
+    }
+
+    fn studio(
+        &mut self,
+        (doc, page, title): (Doc, NodeId, String),
+        mode: ds::tokens::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let studio = cx.new(|cx| studio::Studio::new(doc, page, &title, mode, window, cx));
+        cx.subscribe_in(&studio, window, |s, _, e: &studio::GoHome, w, cx| {
+            s.home(e.0, w, cx)
+        })
+        .detach();
+        self.view = studio.into();
+        cx.notify();
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.view.clone()
+    }
 }
 
 fn main() {
     env_logger::init();
-    let (doc, page, title) = std::env::args()
-        .nth(1)
-        .and_then(|p| open(&p))
-        .unwrap_or_else(sample);
+    let file = std::env::args().nth(1).map(|p| match p.as_str() {
+        "--sample" => sample(),
+        _ => open(std::path::Path::new(&p)).unwrap_or_else(sample),
+    });
     application()
         .with_assets(ds::icons::Assets)
         .run(move |cx: &mut App| {
             let fonts = ds::fonts::load(cx);
             log::info!("loaded {fonts} font files");
             studio::bind_keys(cx);
-            // OMARKI_WINDOW=2200x1400 sizes the window, for screenshots at 100% zoom.
             let (w, h) = std::env::var("OMARKI_WINDOW")
                 .ok()
                 .and_then(|v| {
@@ -61,7 +121,19 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
-                move |window, cx| cx.new(|cx| studio::Studio::new(doc, page, &title, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let mut shell = Shell {
+                            view: cx.new(|_| gpui::Empty).into(),
+                        };
+                        let mode = ds::tokens::Mode::Dark;
+                        match file {
+                            Some(f) => shell.studio(f, mode, window, cx),
+                            None => shell.home(mode, window, cx),
+                        }
+                        shell
+                    })
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

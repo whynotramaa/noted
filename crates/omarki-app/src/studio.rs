@@ -251,15 +251,21 @@ fn nudge_css(value: &str, delta: f32) -> String {
     out
 }
 
+/// Asks the shell for the start screen, carrying the theme across.
+pub struct GoHome(pub Mode);
+
+impl gpui::EventEmitter<GoHome> for Studio {}
+
 impl Studio {
     pub fn new(
         doc: Doc,
         page: NodeId,
         title: &str,
+        mode: Mode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let th = Rc::new(Theme::new(Mode::Dark));
+        let th = Rc::new(Theme::new(mode));
         let weak = cx.entity().downgrade();
         let motion = Motion::new(&th, move |cx| {
             let _ = weak.update(cx, |_, cx| cx.notify());
@@ -1173,12 +1179,15 @@ impl Studio {
                     .w(th.layout("sidebar-width") - th.space("3"))
                     .child(
                         div()
+                            .id("go-home")
                             .flex()
                             .items_center()
                             .justify_center()
                             .size(th.size("control-sm"))
                             .rounded(th.radius("md"))
                             .bg(th.color("action-primary"))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, _, cx| cx.emit(GoHome(s.th.mode))))
                             .child(icon(
                                 "layers",
                                 th.size("icon-sm"),
@@ -1417,9 +1426,9 @@ impl Studio {
                         .child("Tokens"),
                 )
                 .children(
-                    tokens.into_iter().map(|(n, count, modes)| {
-                        row("tag", n, format!("{count} · {modes} modes"))
-                    }),
+                    tokens
+                        .into_iter()
+                        .map(|(n, count, modes)| row("tag", n, format!("{count} · {modes} modes"))),
                 )
             })
             .into_any_element()
