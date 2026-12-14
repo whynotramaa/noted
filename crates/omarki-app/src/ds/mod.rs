@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod avatar;
+pub mod color;
 pub mod fonts;
 pub mod icons;
 pub mod input;

@@ -43,6 +43,17 @@ Engineering
 - `body { background; color; font }` imports as the root frame instead of being lost.
 - `Workspace::id()` and `Workspace::name()`.
 
+## Added later in the pass, at the user's ask
+
+| check | result |
+|---|---|
+| Marquee | drag from outside the page over the hero: `actions` selected (fully covered, outermost), `lede` skipped (partly covered) |
+| Colour picker | click a Fill or Colour swatch: saturation square, hue and alpha bars, live on the canvas while dragging, one undo step per drag. `#17181a` dragged to `#2163e6` |
+| Picker "In this file" | the file's colour tokens (picked as `{token}` references) and the literal colours it uses |
+| Slide cursor | the label of every numeric field shows the left-right cursor, and the cursor holds while a value or hue bar slides, wherever the pointer goes. Not visible in Xvfb screenshots, checked in code only |
+| Fonts page | families the workspace's files use, marked Installed, Missing or Generic; fonts added to the workspace (`.omarki/fonts`, loaded at startup) with remove; every family on the computer previewed in its own face |
+| Font add | copies .ttf/.otf into the workspace and loads them. The system file dialog needs a desktop portal Xvfb lacks, so the copy and load were checked with a file placed by hand; remove was driven |
+
 ## Open, by axis
 
 Engineering (7/10)
@@ -52,15 +63,15 @@ Engineering (7/10)
 - Thumbnails are not clipped to their rounded corners.
 
 Design (8/10)
-- No visual colour picker (hue, alpha); tokens and typed values only.
+- No eyedropper in the colour picker, and no gradient editing (a gradient fill is replaced by a solid one).
+- A removed workspace font stays loaded until restart (GPUI cannot unload a face).
 - No controls for text alignment, family or decoration.
 - The token list is inline in the panel, not a floating menu with blur, since GPUI paints no backdrop blur here.
 
 Interaction (8/10)
 - No snapping or alignment guides while resizing or moving.
-- No marquee selection on the canvas.
 - In-place text editing flattens multi-run text to its first run's style; no mouse selection inside text.
 
 ## After: engineering 7, design 8, interaction 8
 
-Not at 9. Next in order: snapping guides and marquee, incremental layout, per-side borders, a visual colour picker.
+Not at 9. Next in order: snapping guides, incremental layout, per-side borders, gradient editing.

@@ -109,7 +109,11 @@ fn main() {
     application()
         .with_assets(ds::icons::Assets)
         .run(move |cx: &mut App| {
-            let fonts = ds::fonts::load(cx);
+            let fonts = ds::fonts::load(cx)
+                + ds::fonts::load_files(
+                    cx,
+                    &ds::fonts::font_files(&ds::fonts::workspace_dir(&home::workspace_root())),
+                );
             log::info!("loaded {fonts} font files");
             studio::bind_keys(cx);
             let (w, h) = std::env::var("OMARKI_WINDOW")

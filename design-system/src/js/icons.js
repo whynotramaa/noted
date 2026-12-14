@@ -22,6 +22,7 @@ export const ICON_NAMES = {
   "file-plus": ["documents-file-plus", "glass-file-bend-3"],
   "file-down": ["documents-file-down", "glass-file-download"],
   library: ["documents-library", null],
+  fonts: ["documents-file-pen-line", null],
   book: ["documents-book-bookmark", null],
   clipboard: ["documents-clipboard-list", "glass-clipboard"],
   image: ["playback-image", "glass-mountain"],

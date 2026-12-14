@@ -1450,6 +1450,10 @@ export const tokens = {
         "value": "var(--accent-soft)",
         "source": "{color.accent-soft}"
       },
+      "marquee": {
+        "value": "var(--accent-wash)",
+        "source": "{color.accent-wash}"
+      },
       "caret-width": {
         "value": "var(--border-width-strong)",
         "source": "{border-width.strong}"

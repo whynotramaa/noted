@@ -21,6 +21,7 @@ use omarki_core::{
 use omarki_layout::{LayoutBox, LayoutResult};
 
 use crate::canvas::{self, Chrome, GpuiText, View};
+use crate::ds::color::Hsva;
 use crate::ds::icons::icon;
 use crate::ds::input::{LineEdit, Outcome};
 use crate::ds::motion::Motion;
@@ -163,6 +164,10 @@ pub struct Studio {
     selected: Option<NodeId>,
     /// The rest of a multi-selection, in the order it was picked. `selected` is the primary.
     also: Vec<NodeId>,
+    /// Rubber-band selection: where it started and where the pointer is, in design units.
+    marquee: Option<([f32; 2], [f32; 2])>,
+    picker: Option<Picker>,
+    picker_bounds: Rc<PickerBounds>,
     hovered: Option<NodeId>,
     zoom: f32,
     pan: Point<Pixels>,
@@ -187,6 +192,29 @@ pub struct Studio {
 }
 
 /// A field being typed into. `error` holds the last rejected value's message until the next key.
+#[derive(Clone, Copy, PartialEq)]
+enum PickPart {
+    Square,
+    Hue,
+    Alpha,
+}
+
+/// The colour picker open under a Fill or Colour field. A drag is one transaction.
+struct Picker {
+    key: &'static str,
+    hsva: Hsva,
+    drag: Option<PickPart>,
+    txn: Option<TxnId>,
+}
+
+/// Where the picker's square and bars were painted last frame, to map the pointer onto them.
+#[derive(Default)]
+struct PickerBounds {
+    square: Cell<Bounds<Pixels>>,
+    hue: Cell<Bounds<Pixels>>,
+    alpha: Cell<Bounds<Pixels>>,
+}
+
 struct FieldEdit {
     key: &'static str,
     step: f32,
@@ -339,6 +367,9 @@ impl Studio {
             layout_ms: 0.0,
             selected: None,
             also: Vec::new(),
+            marquee: None,
+            picker: None,
+            picker_bounds: Rc::new(PickerBounds::default()),
             hovered: None,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
@@ -427,6 +458,9 @@ impl Studio {
     }
 
     fn select(&mut self, id: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.picker_close(cx);
+        }
         if !self.also.is_empty() {
             self.also.clear();
             cx.notify();
@@ -1035,7 +1069,37 @@ impl Studio {
         cx.notify();
     }
 
+    /// Selects the layers the rubber band fully covers, outermost first: a frame wins over its children.
+    fn marquee_select(&mut self, layout: &LayoutResult, cx: &mut Context<Self>) {
+        let Some((a, b)) = self.marquee else { return };
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        let root = layout.boxes.first().map(|b| b.source);
+        let inside: Vec<NodeId> = layout
+            .boxes
+            .iter()
+            .filter(|b| Some(b.source) != root && b.w > 0.0 && b.h > 0.0)
+            .filter(|b| b.x >= x0 && b.y >= y0 && b.x + b.w <= x1 && b.y + b.h <= y1)
+            .map(|b| b.source)
+            .collect();
+        let doc = self.doc();
+        let mut picked: Vec<NodeId> = inside
+            .iter()
+            .copied()
+            .filter(|id| !doc.ancestors(*id).iter().any(|p| inside.contains(p)))
+            .collect();
+        let first = (!picked.is_empty()).then(|| picked.remove(0));
+        if first != self.selected || picked != self.also {
+            self.selected = first;
+            self.also = picked;
+        }
+        cx.notify();
+    }
+
     fn drag_end(&mut self, cx: &mut Context<Self>) {
+        if self.marquee.take().is_some() {
+            cx.notify();
+        }
         let Some(d) = self.drag.take() else { return };
         if let (true, Some((parent, index, _))) = (d.active, d.target) {
             let op = build::move_to(self.doc(), d.node, Some(parent), Some(index));
@@ -1116,6 +1180,11 @@ impl Studio {
                     self.toggle(id, cx);
                     return;
                 }
+                if hit.is_none() {
+                    self.select(None, cx);
+                    self.marquee = Some(([x, y], [x, y]));
+                    return;
+                }
                 self.select(hit, cx);
                 if e.click_count >= 2
                     && let Some(id) = hit
@@ -1159,6 +1228,11 @@ impl Studio {
             return;
         };
         let (x, y) = self.view().to_design(e.position);
+        if let Some((a, _)) = self.marquee {
+            self.marquee = Some((a, [x, y]));
+            self.marquee_select(&layout, cx);
+            return;
+        }
         let h = canvas::hit(&layout, x, y);
         if h != self.hovered {
             self.hovered = h;
@@ -2052,7 +2126,10 @@ impl Studio {
                     } else {
                         th.color("text-tertiary")
                     })
-                    .when(step > 0.0, |d| d.cursor(CursorStyle::ResizeLeftRight))
+                    .when(step > 0.0, |d| {
+                        d.cursor(CursorStyle::ResizeLeftRight)
+                            .hover(|d| d.text_color(th.color("text-secondary")))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -2063,10 +2140,331 @@ impl Studio {
                     .child(label),
             )
             .when_some(swatch, |d, c| {
-                d.child(ui::color_swatch(th, c, th.size("icon-sm")))
+                d.child(
+                    div()
+                        .id(gpui::ElementId::Name(format!("swatch-{key}").into()))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _: &MouseDownEvent, _, cx| {
+                                s.picker_toggle(key, c, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(ui::color_swatch(th, c, th.size("icon-sm"))),
+                )
             })
             .child(text)
             .into_any_element()
+    }
+
+    fn picker_toggle(&mut self, key: &'static str, current: gpui::Hsla, cx: &mut Context<Self>) {
+        if self.picker.as_ref().is_some_and(|p| p.key == key) {
+            return self.picker_close(cx);
+        }
+        self.picker_close(cx);
+        let c = current.to_rgb();
+        self.picker = Some(Picker {
+            key,
+            hsva: Hsva::from_rgba(c.r, c.g, c.b, c.a),
+            drag: None,
+            txn: None,
+        });
+        cx.notify();
+    }
+
+    fn picker_close(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.take() {
+            if let Some(txn) = p.txn {
+                let _ = self.editor.commit(txn);
+                self.changed(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Writes the picker's colour into the open transaction, starting one if needed.
+    fn picker_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &self.picker else { return };
+        let (key, value, open) = (p.key, p.hsva.css(), p.txn);
+        let Some(op) = self.style_op(&[(key, &value)]) else {
+            return;
+        };
+        let txn =
+            open.unwrap_or_else(|| self.editor.begin(self.me.clone(), format!("Change {key}")));
+        if self.editor.apply(txn, op).is_ok() {
+            if let Some(p) = &mut self.picker {
+                p.txn = Some(txn);
+            }
+            self.changed(cx);
+        } else if open.is_none() {
+            let _ = self.editor.rollback(txn);
+        }
+    }
+
+    fn picker_point(&mut self, part: PickPart, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let b = match part {
+            PickPart::Square => self.picker_bounds.square.get(),
+            PickPart::Hue => self.picker_bounds.hue.get(),
+            PickPart::Alpha => self.picker_bounds.alpha.get(),
+        };
+        if b.size.width <= px(0.) || b.size.height <= px(0.) {
+            return;
+        }
+        let fx = ((at.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+        let fy = ((at.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
+        let Some(p) = &mut self.picker else { return };
+        match part {
+            PickPart::Square => {
+                p.hsva.s = fx;
+                p.hsva.v = 1.0 - fy;
+            }
+            PickPart::Hue => p.hsva.h = fx * 360.0,
+            PickPart::Alpha => p.hsva.a = fx,
+        }
+        self.picker_apply(cx);
+    }
+
+    fn picker_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(part) = self.picker.as_ref().and_then(|p| p.drag) {
+            self.picker_point(part, e.position, cx);
+        }
+    }
+
+    /// The end of a drag is the end of its undo step.
+    fn picker_end(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.picker else { return };
+        p.drag = None;
+        if let Some(txn) = p.txn.take() {
+            let _ = self.editor.commit(txn);
+            self.changed(cx);
+        }
+    }
+
+    /// Saturation square, hue and alpha bars, the value as CSS, the colours this file already uses,
+    /// and its colour tokens.
+    fn picker_view(&self, key: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.picker.as_ref().filter(|p| p.key == key)?;
+        let th = &self.th;
+        let hsva = p.hsva;
+        let knob = th.size("icon-sm");
+        let ring = th.border_width("strong");
+        let white = th.comp_color("canvas", "handle-bg");
+        let bar_h = th.space("3");
+        let bounds = self.picker_bounds.clone();
+        let track = |cell: fn(&PickerBounds) -> &Cell<Bounds<Pixels>>| {
+            let bounds = bounds.clone();
+            canvas(move |b, _, _| cell(&bounds).set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full()
+        };
+        let knob_at = |x: f32, y: f32, fill: gpui::Hsla| {
+            div()
+                .absolute()
+                .left(gpui::relative(x))
+                .top(gpui::relative(y))
+                .ml(-knob / 2.)
+                .mt(-knob / 2.)
+                .size(knob)
+                .rounded_full()
+                .border(ring)
+                .border_color(white)
+                .bg(fill)
+        };
+        let down = |part: PickPart| {
+            cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                if let Some(p) = &mut s.picker {
+                    p.drag = Some(part);
+                }
+                s.picker_point(part, e.position, cx);
+                cx.stop_propagation();
+            })
+        };
+        let opaque = gpui::Hsla::from(Hsva { a: 1.0, ..hsva }.rgba());
+        let square =
+            div()
+                .id("pick-square")
+                .relative()
+                .w_full()
+                .h(th.size("control-xl") * 4.)
+                .rounded(th.radius("md"))
+                .bg(gpui::Hsla::from(hsva.hue_only()))
+                .cursor(CursorStyle::Crosshair)
+                .on_mouse_down(MouseButton::Left, down(PickPart::Square))
+                .child(div().absolute().size_full().rounded(th.radius("md")).bg(
+                    gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(gpui::white(), 0.),
+                        gpui::linear_color_stop(gpui::white().opacity(0.), 1.),
+                    ),
+                ))
+                .child(div().absolute().size_full().rounded(th.radius("md")).bg(
+                    gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(gpui::black().opacity(0.), 0.),
+                        gpui::linear_color_stop(gpui::black(), 1.),
+                    ),
+                ))
+                .child(track(|b| &b.square))
+                .child(knob_at(hsva.s, 1.0 - hsva.v, opaque));
+        // A two-stop gradient per sixth of the wheel, since GPUI gradients take two stops.
+        let hue = div()
+            .id("pick-hue")
+            .relative()
+            .w_full()
+            .h(bar_h)
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, down(PickPart::Hue))
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .children((0..6).map(|i| {
+                        let c = |h: f32| {
+                            gpui::Hsla::from(
+                                Hsva {
+                                    h,
+                                    s: 1.0,
+                                    v: 1.0,
+                                    a: 1.0,
+                                }
+                                .rgba(),
+                            )
+                        };
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .when(i == 0, |d| d.rounded_l_full())
+                            .when(i == 5, |d| d.rounded_r_full())
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(c(i as f32 * 60.), 0.),
+                                gpui::linear_color_stop(c((i + 1) as f32 * 60. - 0.01), 1.),
+                            ))
+                    })),
+            )
+            .child(track(|b| &b.hue))
+            .child(knob_at(
+                hsva.h / 360.0,
+                0.5,
+                gpui::Hsla::from(hsva.hue_only()),
+            ));
+        let alpha = div()
+            .id("pick-alpha")
+            .relative()
+            .w_full()
+            .h(bar_h)
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, down(PickPart::Alpha))
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .border(th.border_width("thin"))
+                    .border_color(th.color("border-subtle"))
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(opaque.opacity(0.), 0.),
+                        gpui::linear_color_stop(opaque, 1.),
+                    )),
+            )
+            .child(track(|b| &b.alpha))
+            .child(knob_at(hsva.a, 0.5, gpui::Hsla::from(hsva.rgba())));
+        let readout = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .t(th, "body-sm")
+            .font_features(th.features("numeric"))
+            .child(div().text_color(th.color("text-primary")).child(hsva.css()))
+            .child(
+                div()
+                    .text_color(th.color("text-tertiary"))
+                    .child(format!("{}%", (hsva.a * 100.0).round())),
+            );
+        // Colours this file already has: its colour tokens first (picked as `{token}` references),
+        // then literal values in use, so matching an existing colour is one click.
+        let doc = self.doc();
+        let modes = omarki_core::ActiveModes::new();
+        let mut used: Vec<(Option<String>, omarki_core::Color)> = doc
+            .tokens
+            .paths()
+            .into_iter()
+            .filter(|p| {
+                doc.tokens
+                    .get(p)
+                    .is_some_and(|(_, d)| d.ty == omarki_core::TokenType::Color)
+            })
+            .filter_map(|p| Some((Some(p.clone()), doc.tokens.resolve_color(&p, &modes)?)))
+            .collect();
+        for n in doc.nodes() {
+            for (_, c) in n.style.literal_colors() {
+                if !used.iter().any(|(_, u)| *u == c) {
+                    used.push((None, c));
+                }
+            }
+        }
+        used.truncate(24);
+        let used = div().flex().flex_wrap().gap(th.space("1-5")).children(
+            used.into_iter().enumerate().map(|(i, (token, c))| {
+                let hsla = canvas::hsla(c);
+                div()
+                    .id(("pick-used", i))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _: &MouseDownEvent, _, cx| {
+                            match &token {
+                                Some(path) => {
+                                    let value = format!("{{{path}}}");
+                                    s.set_styles(&format!("Use {value}"), &[(key, &value)], cx);
+                                    s.picker_close(cx);
+                                }
+                                None => {
+                                    let c = hsla.to_rgb();
+                                    if let Some(p) = &mut s.picker {
+                                        p.hsva = Hsva::from_rgba(c.r, c.g, c.b, c.a);
+                                    }
+                                    s.picker_apply(cx);
+                                    s.picker_end(cx);
+                                }
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(ui::color_swatch(th, hsla, th.size("icon-md")))
+            }),
+        );
+        Some(
+            div()
+                .id("picker")
+                .flex()
+                .flex_col()
+                .gap(th.space("3"))
+                .p(th.comp_px("menu", "padding"))
+                .rounded(th.comp_px("menu", "radius"))
+                .bg(th.comp_color("menu", "bg"))
+                .border(th.border_width("thin"))
+                .border_color(th.comp_color("menu", "border"))
+                .child(square)
+                .child(hue)
+                .child(alpha)
+                .child(readout)
+                .child(ui::section(
+                    th,
+                    "In this file",
+                    vec![used.into_any_element()],
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// The picker if it is open for `key`, else matching tokens while the field is typed in.
+    fn color_tools(&self, key: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.picker_view(key, cx)
+            .or_else(|| self.token_list(key, cx))
     }
 
     /// While a colour field is being typed in: the document's colour tokens that match what is
@@ -2416,17 +2814,17 @@ impl Studio {
                                 0.0,
                                 fill,
                                 "None".into(),
-                                swatch.map(|f| match f {
+                                Some(swatch.map_or(gpui::transparent_black(), |f| match f {
                                     omarki_layout::paint::Fill::Solid(c) => canvas::hsla(c),
                                     omarki_layout::paint::Fill::Linear { from, .. } => {
                                         canvas::hsla(from)
                                     }
-                                }),
+                                })),
                                 cx,
                             ),
                         ]
                         .into_iter()
-                        .chain(self.token_list("background", cx))
+                        .chain(self.color_tools("background", cx))
                         .collect(),
                     )
                     .into_any_element(),
@@ -2479,7 +2877,7 @@ impl Studio {
                                 ),
                             ]
                             .into_iter()
-                            .chain(self.token_list("color", cx))
+                            .chain(self.color_tools("color", cx))
                             .collect(),
                         )
                         .into_any_element(),
@@ -2550,6 +2948,7 @@ impl Render for Studio {
         let overlay = canvas::Overlay {
             selected: sel,
             also: self.also.as_slice().into(),
+            marquee: self.marquee,
             hovered: hov,
             drop: self
                 .drag
@@ -2644,6 +3043,7 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &ToolHand, _, cx| s.set_tool(Tool::Hand, cx)))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 s.scrub_move(e.position.x, cx);
+                s.picker_move(e, cx);
                 s.resize_move(e, cx);
                 s.drag_move(e, cx);
             }))
@@ -2651,6 +3051,7 @@ impl Render for Studio {
                 MouseButton::Left,
                 cx.listener(|s, _: &MouseUpEvent, _, cx| {
                     s.scrub_end(cx);
+                    s.picker_end(cx);
                     s.resize_end(cx);
                     s.drag_end(cx);
                 }),
@@ -2669,6 +3070,24 @@ impl Render for Studio {
             .bg(th.color("bg-app"))
             .text_color(th.color("text-primary"))
             .font_family(crate::ds::fonts::SANS)
+            // While a value slides, the slide cursor holds wherever the pointer goes.
+            .when(
+                self.scrub.is_some()
+                    || self
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.drag, Some(PickPart::Hue | PickPart::Alpha))),
+                |d| {
+                    d.child(
+                        canvas(
+                            |_, _, _| {},
+                            |_, _, w, _| w.set_window_cursor_style(CursorStyle::ResizeLeftRight),
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                },
+            )
             .child(self.toolbar(cx))
             .child(
                 div()

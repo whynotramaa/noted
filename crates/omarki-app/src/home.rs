@@ -52,6 +52,14 @@ pub struct Home {
     items: Vec<LibraryItem>,
     loading: bool,
     _load: Option<Task<()>>,
+    root: PathBuf,
+    /// Families the workspace's files ask for, with how many files use each.
+    used: Vec<(String, usize)>,
+    /// Font files added to this workspace.
+    added: Vec<PathBuf>,
+    /// Every family this machine can draw, bundled and added fonts included.
+    installed: Vec<String>,
+    _fonts: Option<Task<()>>,
 }
 
 impl EventEmitter<Open> for Home {}
@@ -68,7 +76,7 @@ pub fn ago(secs: u64) -> String {
 }
 
 /// The folder the start screen lists: `OMARKI_WORKSPACE`, else `~/Omarki`.
-fn workspace_root() -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     std::env::var_os("OMARKI_WORKSPACE")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Omarki")))
@@ -106,20 +114,32 @@ impl Home {
                 })
                 .collect();
             files.sort_by_key(|f| std::cmp::Reverse(f.1));
-            files.truncate(12);
-            let recent: Vec<Card> = files
+            let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+            let opened: Vec<_> = files
                 .into_iter()
                 .filter_map(|(path, t)| {
-                    let (doc, page, title) = crate::open(&path)?;
+                    let file = crate::open(&path)?;
+                    for f in families(&file.0) {
+                        *used.entry(f).or_default() += 1;
+                    }
+                    Some((path, t, file))
+                })
+                .collect();
+            let recent: Vec<Card> = opened
+                .into_iter()
+                .take(12)
+                .map(|(path, t, (doc, page, title))| {
                     let secs = now.duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
-                    Some(Card {
+                    Card {
                         title: title.into(),
                         meta: format!("Edited {} · {} layers", ago(secs), doc.len()).into(),
                         thumb: thumb_of(&doc, page, &text),
                         source: Source::File(path),
-                    })
+                    }
                 })
                 .collect();
+            let mut used: Vec<(String, usize)> = used.into_iter().collect();
+            used.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let (doc, page, title) = crate::sample();
             let templates = vec![
                 Card {
@@ -135,14 +155,15 @@ impl Home {
                     source: Source::Sample,
                 },
             ];
-            (recent, templates)
+            (recent, templates, used)
         });
         let load = cx.spawn(async move |this, cx| {
-            let (recent, templates) = job.await;
+            let (recent, templates, used) = job.await;
             let _ = this.update(cx, |s, cx| {
                 s.recent = recent;
                 s.templates = templates;
                 s.loading = false;
+                s.used = used;
                 cx.notify();
             });
         });
@@ -157,6 +178,13 @@ impl Home {
             templates: Vec::new(),
             items,
             loading: true,
+            added: crate::ds::fonts::font_files(
+                &crate::ds::fonts::workspace_dir(&workspace_root()),
+            ),
+            installed: installed(cx),
+            root: workspace_root(),
+            used: Vec::new(),
+            _fonts: None,
             _load: Some(load),
         }
     }
@@ -279,6 +307,7 @@ impl Home {
             )
             .child(self.nav_item(0, "home", "Home", cx))
             .child(self.nav_item(1, "library", "Library", cx))
+            .child(self.nav_item(2, "fonts", "Fonts", cx))
             .child(div().flex_1())
             .child(ui::divider(th))
             .child(
@@ -515,6 +544,218 @@ impl Home {
         ]
     }
 
+    /// Copies the chosen font files into the workspace and loads them, so every file here can use them.
+    fn add_fonts(&mut self, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add fonts".into()),
+        });
+        let dir = crate::ds::fonts::workspace_dir(&self.root);
+        self._fonts = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick.await else {
+                return;
+            };
+            let _ = std::fs::create_dir_all(&dir);
+            let copied: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| crate::ds::fonts::is_font(p))
+                .filter_map(|p| {
+                    let to = dir.join(p.file_name()?);
+                    std::fs::copy(&p, &to).ok().map(|_| to)
+                })
+                .collect();
+            let _ = this.update(cx, |s, cx| {
+                crate::ds::fonts::load_files(cx, &copied);
+                s.added = crate::ds::fonts::font_files(&dir);
+                s.installed = installed(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Takes a font file out of the workspace. GPUI keeps a loaded face until the app restarts.
+    fn remove_font(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if std::fs::remove_file(&path).is_ok() {
+            self.added.retain(|p| *p != path);
+            cx.notify();
+        }
+    }
+
+    fn font_row(
+        &self,
+        name: &str,
+        meta: String,
+        status: Option<(&'static str, &'static str)>,
+        preview: bool,
+    ) -> gpui::Div {
+        let th = &self.th;
+        div()
+            .flex()
+            .items_center()
+            .gap(th.space("4"))
+            .h(th.size("control-xl"))
+            .px(th.space("3"))
+            .border_b(th.border_width("thin"))
+            .border_color(th.color("border-subtle"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .t(th, "body-lg")
+                    .text_color(th.color("text-primary"))
+                    .when(preview, |d| {
+                        d.font_family(SharedString::from(name.to_string()))
+                    })
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .t(th, "caption")
+                    .text_color(th.color("text-tertiary"))
+                    .child(meta),
+            )
+            .when_some(status, |d, (label, tone)| {
+                d.child(
+                    div()
+                        .h(th.comp_px("tag", "height"))
+                        .px(th.comp_px("tag", "padding-x"))
+                        .flex()
+                        .items_center()
+                        .rounded(th.comp_px("tag", "radius"))
+                        .border(th.border_width("thin"))
+                        .border_color(th.color("border-subtle"))
+                        .t(th, "caption")
+                        .text_color(th.color(tone))
+                        .child(label),
+                )
+            })
+    }
+
+    fn fonts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let th = &self.th;
+        let has = |f: &str| self.installed.iter().any(|i| i.eq_ignore_ascii_case(f));
+        let missing = self
+            .used
+            .iter()
+            .filter(|(f, _)| !crate::ds::fonts::is_generic(f) && !has(f))
+            .count();
+        let mut out = vec![self.heading(
+            "Used in this workspace",
+            Some(match missing {
+                0 => format!("{} families", self.used.len()),
+                n => format!("{} families · {n} missing", self.used.len()),
+            }),
+        )];
+        if self.used.is_empty() {
+            out.push(self.empty(
+                "file-text",
+                "No text yet",
+                "Families your files ask for show here, with a warning when this computer cannot draw one.",
+            ));
+        } else {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(self.used.iter().map(|(f, n)| {
+                        let generic = crate::ds::fonts::is_generic(f);
+                        let ok = generic || has(f);
+                        let files = if *n == 1 {
+                            "1 file".to_string()
+                        } else {
+                            format!("{n} files")
+                        };
+                        self.font_row(
+                            f,
+                            files,
+                            Some(match (generic, ok) {
+                                (true, _) => ("Generic", "text-tertiary"),
+                                (_, true) => ("Installed", "success"),
+                                _ => ("Missing", "danger"),
+                            }),
+                            ok,
+                        )
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out.push(div().h(th.space("4")).into_any_element());
+        out.push(self.heading(
+            "Added to this workspace",
+            Some(match self.added.len() {
+                1 => "1 file · kept in .omarki/fonts".to_string(),
+                n => format!("{n} files · kept in .omarki/fonts"),
+            }),
+        ));
+        if self.added.is_empty() {
+            out.push(self.empty(
+                "upload",
+                "No fonts added",
+                "Add .ttf or .otf files and they load for every file in this workspace, on any machine that opens it.",
+            ));
+        } else {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(self.added.iter().enumerate().map(|(i, p)| {
+                        let path = p.clone();
+                        let file = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        let this = cx.entity().downgrade();
+                        self.font_row(&file, format!("{} KB", size.div_ceil(1024)), None, false)
+                            .child(ui::icon_button(
+                                th,
+                                &self.motion,
+                                format!("font-remove-{i}"),
+                                "trash",
+                                false,
+                                move |_, _, cx| {
+                                    let path = path.clone();
+                                    let _ = this.update(cx, |s, cx| s.remove_font(path, cx));
+                                },
+                            ))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out.push(div().h(th.space("4")).into_any_element());
+        out.push(self.heading(
+            "On this computer",
+            Some(format!("{} families", self.installed.len())),
+        ));
+        out.push(
+            div()
+                .flex()
+                .flex_col()
+                .children(self.installed.iter().map(|f| {
+                    let used = self
+                        .used
+                        .iter()
+                        .find(|(u, _)| u.eq_ignore_ascii_case(f))
+                        .map(|(_, n)| *n);
+                    self.font_row(
+                        f,
+                        match used {
+                            Some(1) => "used in 1 file".into(),
+                            Some(n) => format!("used in {n} files"),
+                            None => String::new(),
+                        },
+                        None,
+                        true,
+                    )
+                }))
+                .into_any_element(),
+        );
+        out
+    }
+
     fn library(&self) -> Vec<AnyElement> {
         let th = &self.th;
         if self.items.is_empty() {
@@ -566,7 +807,8 @@ impl Render for Home {
         let th = self.th.clone();
         let (title, body) = match self.section {
             0 => ("Home", self.home(cx)),
-            _ => ("Library", self.library()),
+            1 => ("Library", self.library()),
+            _ => ("Fonts", self.fonts(cx)),
         };
         div()
             .flex()
@@ -602,27 +844,84 @@ impl Render for Home {
                                             .text_color(th.color("text-primary"))
                                             .child(title),
                                     )
-                                    .child(div().flex().gap(th.space("2")).child({
-                                        let el = ui::button(
-                                            &th,
-                                            &self.motion,
-                                            "home-new",
-                                            "New file",
-                                            Some("plus"),
-                                            Variant::Primary,
-                                        );
+                                    .child(
                                         div()
-                                            .id("home-new-wrap")
-                                            .on_click(cx.listener(|_, _, _, cx| {
-                                                cx.emit(Open(Source::Blank))
-                                            }))
-                                            .child(el)
-                                    })),
+                                            .flex()
+                                            .gap(th.space("2"))
+                                            .when(self.section == 2, |d| {
+                                                let el = ui::button(
+                                                    &th,
+                                                    &self.motion,
+                                                    "home-add-fonts",
+                                                    "Add fonts",
+                                                    Some("upload"),
+                                                    Variant::Secondary,
+                                                );
+                                                d.child(
+                                                    div()
+                                                        .id("home-add-fonts-wrap")
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.add_fonts(cx)
+                                                        }))
+                                                        .child(el),
+                                                )
+                                            })
+                                            .child({
+                                                let el = ui::button(
+                                                    &th,
+                                                    &self.motion,
+                                                    "home-new",
+                                                    "New file",
+                                                    Some("plus"),
+                                                    Variant::Primary,
+                                                );
+                                                div()
+                                                    .id("home-new-wrap")
+                                                    .on_click(cx.listener(|_, _, _, cx| {
+                                                        cx.emit(Open(Source::Blank))
+                                                    }))
+                                                    .child(el)
+                                            }),
+                                    ),
                             )
                             .children(body),
                     ),
             )
     }
+}
+
+/// Every family the text system can draw, sorted, without GPUI's private ".SystemUIFont" style names.
+fn installed(cx: &gpui::App) -> Vec<String> {
+    let mut v: Vec<String> = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v.dedup();
+    v
+}
+
+/// The first family of every `font-family` a document sets, on nodes and on text runs.
+fn families(doc: &omarki_core::Doc) -> std::collections::BTreeSet<String> {
+    let key = omarki_core::StyleKey::FontFamily;
+    let mut out = std::collections::BTreeSet::new();
+    let mut take = |st: &omarki_core::Style| {
+        if let Some(f) = st
+            .get_css(key, &omarki_core::Braces)
+            .and_then(|v| crate::ds::fonts::first_family(&v))
+        {
+            out.insert(f);
+        }
+    };
+    for n in doc.nodes() {
+        take(&n.style);
+        if let omarki_core::NodeKind::Text { runs } = &n.kind {
+            runs.iter().for_each(|r| take(&r.style));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -634,5 +933,11 @@ mod tests {
         assert_eq!(super::ago(3 * 3600), "3 h ago");
         assert_eq!(super::ago(90_000), "yesterday");
         assert_eq!(super::ago(3 * 86400), "3 days ago");
+    }
+
+    #[test]
+    fn finds_the_families_a_file_asks_for() {
+        let (doc, _, _) = crate::sample();
+        assert!(super::families(&doc).contains("Matter"));
     }
 }

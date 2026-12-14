@@ -169,6 +169,7 @@ pub fn hsla(c: omarki_core::Color) -> Hsla {
 pub struct Chrome {
     pub select: Hsla,
     pub text_sel: Hsla,
+    pub marquee: Hsla,
     pub caret_w: Pixels,
     pub select_fg: Hsla,
     pub handle: Hsla,
@@ -193,6 +194,7 @@ impl Chrome {
         Chrome {
             select: c("selection"),
             text_sel: c("text-selection"),
+            marquee: c("marquee"),
             caret_w: l("caret-width"),
             select_fg: c("selection-fg"),
             handle: c("handle-bg"),
@@ -276,6 +278,8 @@ pub struct Overlay {
     pub selected: Option<NodeId>,
     /// The rest of a multi-selection: outlined, without handles.
     pub also: std::rc::Rc<[NodeId]>,
+    /// A rubber band being dragged, corners in design units.
+    pub marquee: Option<([f32; 2], [f32; 2])>,
     pub hovered: Option<NodeId>,
     pub drop: Option<(NodeId, [f32; 4])>,
     /// Node being typed into, the caret's byte offset, and whether all of it is selected.
@@ -294,6 +298,7 @@ pub fn paint(
     let Overlay {
         selected,
         also,
+        marquee,
         hovered,
         drop,
         caret,
@@ -368,6 +373,22 @@ pub fn paint(
                 view.rect(b),
                 px(0.),
                 gpui::transparent_black(),
+                chrome.hover_w,
+                chrome.select,
+                BorderStyle::Solid,
+            ));
+        }
+        if let Some((a, b)) = marquee {
+            let r = view.design_rect([
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                (a[0] - b[0]).abs(),
+                (a[1] - b[1]).abs(),
+            ]);
+            window.paint_quad(quad(
+                r,
+                px(0.),
+                chrome.marquee,
                 chrome.hover_w,
                 chrome.select,
                 BorderStyle::Solid,
