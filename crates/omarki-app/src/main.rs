@@ -1,5 +1,6 @@
 mod canvas;
 mod ds;
+mod props;
 mod studio;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};

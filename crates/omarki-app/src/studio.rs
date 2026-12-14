@@ -26,6 +26,7 @@ use crate::ds::input::{LineEdit, Outcome};
 use crate::ds::motion::Motion;
 use crate::ds::tokens::{Mode, Theme};
 use crate::ds::ui::{self, TextStyled, Variant};
+use crate::props;
 
 actions!(
     studio,
@@ -835,14 +836,11 @@ impl Studio {
             return;
         }
         let Some(id) = self.selected else { return };
-        let Some(k) = StyleKey::from_css_name(key) else {
-            return;
-        };
         let numeric = |v: &str| v.trim_end_matches("px").parse::<f32>().is_ok();
         let Some(start) = self
             .doc()
             .node(id)
-            .and_then(|n| n.style.get_css(k, &Braces))
+            .and_then(|n| props::get(&n.style, key))
             .or_else(|| numeric(fallback).then(|| fallback.to_string()))
         else {
             return;
@@ -865,8 +863,15 @@ impl Studio {
         let Some(s) = &self.scrub else { return };
         let delta = (f32::from(x - s.start_x) / 2.0).round() * s.step;
         let value = nudge_css(&s.start, delta);
+        let Some((k, v)) = self
+            .doc()
+            .node(s.node)
+            .and_then(|n| props::set(&n.style, s.key, &value))
+        else {
+            return;
+        };
         let mut style = Style::default();
-        if style.apply_css(s.key, &value, &Braces).is_err() {
+        if style.apply_css(k, &v, &Braces).is_err() {
             return;
         }
         let op = Op::SetStyle {
@@ -884,9 +889,15 @@ impl Studio {
         let Some(id) = self.selected else {
             return false;
         };
+        let Some(current) = self.doc().node(id).map(|n| n.style.clone()) else {
+            return false;
+        };
         let mut style = Style::default();
         for (k, v) in props {
-            if style.apply_css(k, v, &Braces).is_err() {
+            let Some((k, v)) = props::set(&current, k, v) else {
+                return false;
+            };
+            if style.apply_css(k, &v, &Braces).is_err() {
                 return false;
             }
         }
@@ -934,7 +945,9 @@ impl Studio {
     fn edit_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = &self.edit else { return };
         let (key, text) = (e.key, e.line.text.trim().to_string());
-        let ok = if text.is_empty() {
+        let ok = if text.is_empty() && StyleKey::from_css_name(key).is_none() {
+            self.set_styles(&format!("Clear {key}"), &[(key, "0px")], cx)
+        } else if text.is_empty() {
             self.clear_style(key, cx)
         } else {
             self.set_styles(&format!("Change {key}"), &[(key, &text)], cx)
@@ -1533,7 +1546,8 @@ impl Studio {
         let editing = self.edit.as_ref().filter(|e| e.key == key);
         let token = value.contains('{');
         let fallback = match key {
-            "width" | "height" | "row-gap" | "padding" | "border-radius" | "font-size" => {
+            "width" | "height" | "gap" | "padding-inline" | "padding-block" | "border-radius"
+            | "font-size" => {
                 format!("{computed}px")
             }
             _ => computed.clone(),
@@ -1687,11 +1701,7 @@ impl Studio {
         let th = &self.th;
         let mut body: Vec<AnyElement> = Vec::new();
         let node = self.selected.and_then(|id| self.doc().node(id)).cloned();
-        let css = |n: &Node, k: &str| {
-            StyleKey::from_css_name(k)
-                .and_then(|k| n.style.get_css(k, &Braces))
-                .unwrap_or_default()
-        };
+        let css = |n: &Node, k: &str| props::get(&n.style, k).unwrap_or_default();
         match node {
             None => {
                 body.push(
@@ -1731,7 +1741,9 @@ impl Studio {
                         ("width", Some(b), _) => format!("{}", b.w.round()),
                         ("height", Some(b), _) => format!("{}", b.h.round()),
                         ("flex-direction", _, _) if flex => "row".into(),
-                        ("row-gap" | "padding" | "border-radius", _, _) => "0".into(),
+                        ("gap" | "padding-inline" | "padding-block" | "border-radius", _, _) => {
+                            "0".into()
+                        }
                         ("opacity", _, _) => "1".into(),
                         ("font-size", _, Some(r)) => format!("{}", r.font_size),
                         ("font-weight", _, Some(r)) => format!("{}", r.weight),
@@ -1839,26 +1851,38 @@ impl Studio {
                                         cx,
                                     ),
                                 ),
+                                self.flow(&n, cx),
+                                ui::pair(
+                                    th,
+                                    self.field(
+                                        "Pad X",
+                                        "padding-inline",
+                                        1.0,
+                                        css(&n, "padding-inline"),
+                                        computed("padding-inline"),
+                                        cx,
+                                    ),
+                                    self.field(
+                                        "Pad Y",
+                                        "padding-block",
+                                        1.0,
+                                        css(&n, "padding-block"),
+                                        computed("padding-block"),
+                                        cx,
+                                    ),
+                                ),
                                 ui::pair(
                                     th,
                                     self.field(
                                         "Gap",
-                                        "row-gap",
+                                        "gap",
                                         1.0,
-                                        css(&n, "row-gap"),
-                                        computed("row-gap"),
+                                        css(&n, "gap"),
+                                        computed("gap"),
                                         cx,
                                     ),
-                                    self.field(
-                                        "Pad",
-                                        "padding",
-                                        1.0,
-                                        css(&n, "padding"),
-                                        computed("padding"),
-                                        cx,
-                                    ),
+                                    div().flex_1().into_any_element(),
                                 ),
-                                self.flow(&n, cx),
                             ]
                         },
                     )
