@@ -505,7 +505,16 @@ impl RuleSet {
                     if let Some(c) = out.color.as_mut() {
                         swap(c, &mut changed);
                     }
-                    if let Some(b) = out.border.as_mut() {
+                    for b in [
+                        &mut out.border,
+                        &mut out.border_top,
+                        &mut out.border_right,
+                        &mut out.border_bottom,
+                        &mut out.border_left,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
                         swap(&mut b.color, &mut changed);
                     }
                     if let Some(f) = out.background.as_mut() {

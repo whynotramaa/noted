@@ -311,3 +311,35 @@ fn foreign_html_bakes_browser_defaults_and_shorthands() {
     assert_eq!(css("p", StyleKey::Margin).as_deref(), Some("16px 0"));
     assert_eq!(css("ul", StyleKey::Padding).as_deref(), Some("0 0 0 40px"));
 }
+
+#[test]
+fn per_side_borders_import_and_export() {
+    let doc = Doc::new("t");
+    let r = from_html(
+        r#"<style>.foot { border-top: 1px solid #e5e5e5; } .card { border: 1px solid #ddd; border-bottom: 3px solid #2563eb; }</style>
+        <footer class="foot">x</footer><div class="card">y</div>"#,
+        &doc,
+    );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("border")),
+        "{:?}",
+        r.warnings
+    );
+    let v = |i: usize| serde_json::to_value(&r.nodes[i].style).unwrap();
+    // nodes[0] is the wrapper the fragment is imported into.
+    assert_eq!(v(1)["border-top"], "1px solid #e5e5e5");
+    assert_eq!(v(2)["border-bottom"], "3px solid #2563eb");
+    let mut target = Doc::new("t");
+    target.apply(&r.into_op(&target, None, None)).unwrap();
+    let card = target.find_by_name("card")[0];
+    let html = to_html(&target, card, &Default::default()).unwrap();
+    let css = html.css + &html.html;
+    let (all, bottom) = (
+        css.find("border: 1px solid").unwrap(),
+        css.find("border-bottom: 3px solid").unwrap(),
+    );
+    assert!(
+        all < bottom,
+        "the side is written after border so it wins the cascade: {css}"
+    );
+}

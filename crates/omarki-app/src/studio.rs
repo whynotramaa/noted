@@ -3462,6 +3462,16 @@ impl Studio {
                         ]
                         .into_iter()
                         .chain(self.color_tools("background", cx))
+                        // Typed, like every field: "1px solid {color.line}". Sides set in CSS
+                        // (border-top and so on) still paint; this edits the all-sides stroke.
+                        .chain([self.field(
+                            "Stroke",
+                            "border",
+                            0.0,
+                            css(&n, "border"),
+                            "None".into(),
+                            cx,
+                        )])
                         .collect(),
                     )
                     .into_any_element(),

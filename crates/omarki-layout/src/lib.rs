@@ -220,17 +220,15 @@ fn to_taffy(s: &Style, kind: &NodeKind, cx: &Ctx) -> taffy::Style<String> {
             left: dim(cx.px(&m.left)),
         };
     }
-    if let Some(b) = &s.border
-        && b.style != css::BorderStyle::None
-    {
-        let w = lp(cx.px(&b.width));
-        t.border = Rect {
-            top: w,
-            right: w,
-            bottom: w,
-            left: w,
-        };
-    }
+    let [top, right, bottom, left] = s
+        .side_strokes()
+        .map(|b| b.map_or(lp(None), |b| lp(cx.px(&b.width))));
+    t.border = Rect {
+        top,
+        right,
+        bottom,
+        left,
+    };
     t.gap = Size {
         width: lp(side(&s.column_gap)),
         height: lp(side(&s.row_gap)),

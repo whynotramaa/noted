@@ -598,15 +598,36 @@ fn paint_box(
             BorderStyle::Solid,
         ));
     }
-    if let Some((w, c)) = p.border {
-        window.paint_quad(quad(
-            rect,
-            radius,
-            gpui::transparent_black(),
-            px(w * zoom),
-            fade(hsla(c)),
-            BorderStyle::Solid,
-        ));
+    if let Some(b) = p.border {
+        // GPUI strokes a quad in one colour, so each distinct colour gets a quad carrying only
+        // its own sides' widths. One quad in the common case of a uniform border.
+        let mut done = [false; 4];
+        for i in 0..4 {
+            if done[i] || b.widths[i] <= 0.0 {
+                continue;
+            }
+            let c = b.colors[i];
+            let mut w = [px(0.); 4];
+            for j in i..4 {
+                if b.colors[j] == c && b.widths[j] > 0.0 {
+                    w[j] = px(b.widths[j] * zoom);
+                    done[j] = true;
+                }
+            }
+            window.paint_quad(quad(
+                rect,
+                radius,
+                gpui::transparent_black(),
+                gpui::Edges {
+                    top: w[0],
+                    right: w[1],
+                    bottom: w[2],
+                    left: w[3],
+                },
+                fade(hsla(c)),
+                BorderStyle::Solid,
+            ));
+        }
     }
     if let Some(t) = &p.text {
         let mut text = String::new();

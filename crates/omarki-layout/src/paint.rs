@@ -45,12 +45,19 @@ pub struct PaintText {
     pub lines: Vec<usize>,
 }
 
+/// A box's stroke per side (top, right, bottom, left). A side with no stroke has width 0.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Border {
+    pub widths: [f32; 4],
+    pub colors: [Color; 4],
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Paint {
     /// Bottom layer first.
     pub fills: Vec<Fill>,
     pub image: Option<String>,
-    pub border: Option<(f32, Color)>,
+    pub border: Option<Border>,
     /// Top-left, top-right, bottom-right, bottom-left.
     pub radius: [f32; 4],
     pub opacity: f32,
@@ -198,12 +205,15 @@ impl Resolve<'_> {
         if let NodeKind::Image { asset, .. } = kind {
             p.image = Some(asset.clone());
         }
-        if let Some(b) = &style.border
-            && b.style != omarki_core::css::BorderStyle::None
-            && let (Some(w), Some(c)) = (self.px(&b.width), self.color(&b.color))
-            && w > 0.0
-        {
-            p.border = Some((w, c));
+        let sides = style.side_strokes().map(|b| {
+            b.and_then(|b| Some((self.px(&b.width)?, self.color(&b.color)?)))
+                .filter(|(w, _)| *w > 0.0)
+        });
+        if sides.iter().any(Option::is_some) {
+            p.border = Some(Border {
+                widths: sides.map(|s| s.map_or(0.0, |s| s.0)),
+                colors: sides.map(|s| s.map_or(Color::TRANSPARENT, |s| s.1)),
+            });
         }
         if let Some(r) = &style.border_radius {
             p.radius = [
@@ -236,8 +246,10 @@ impl Resolve<'_> {
             p.inset =
                 [&pad.top, &pad.right, &pad.bottom, &pad.left].map(|v| self.px(v).unwrap_or(0.0));
         }
-        if let Some((w, _)) = p.border {
-            p.inset = p.inset.map(|v| v + w);
+        if let Some(b) = p.border {
+            for (i, w) in b.widths.into_iter().enumerate() {
+                p.inset[i] += w;
+            }
         }
         p.clip = matches!(style.overflow, Some(o) if o != omarki_core::css::Overflow::Visible);
         if let NodeKind::Text { runs } = kind {

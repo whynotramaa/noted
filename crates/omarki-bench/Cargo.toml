@@ -9,10 +9,10 @@ publish = false
 [dependencies]
 omarki-core.workspace = true
 omarki-html.workspace = true
-omarki-layout.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+omarki-layout.workspace = true
 omarki-agent.workspace = true
 omarki-sync.workspace = true
 omarki-store.workspace = true

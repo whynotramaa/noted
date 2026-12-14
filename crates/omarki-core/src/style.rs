@@ -95,6 +95,10 @@ style_props! {
     overflow: Overflow => "overflow", Overflow;
     background: Fills => "background", Background;
     border: Stroke => "border", Border;
+    border_top: Stroke => "border-top", BorderTop;
+    border_right: Stroke => "border-right", BorderRight;
+    border_bottom: Stroke => "border-bottom", BorderBottom;
+    border_left: Stroke => "border-left", BorderLeft;
     border_radius: Sides<Value<Dim>> => "border-radius", BorderRadius;
     box_shadow: Shadows => "box-shadow", BoxShadow;
     opacity: Value<f32> => "opacity", Opacity;
@@ -165,10 +169,18 @@ impl Style {
         if let Some(c) = &self.color {
             push(StyleKey::Color, c);
         }
-        if let Some(b) = &self.border
-            && b.style != BorderStyle::None
-        {
-            push(StyleKey::Border, &b.color);
+        for (k, b) in [
+            (StyleKey::Border, &self.border),
+            (StyleKey::BorderTop, &self.border_top),
+            (StyleKey::BorderRight, &self.border_right),
+            (StyleKey::BorderBottom, &self.border_bottom),
+            (StyleKey::BorderLeft, &self.border_left),
+        ] {
+            if let Some(b) = b
+                && b.style != BorderStyle::None
+            {
+                push(k, &b.color);
+            }
         }
         if let Some(Fills(fills)) = &self.background {
             for p in fills {
@@ -232,6 +244,22 @@ pub struct StylePatch {
 pub const SHORTHANDS: &[&str] = &["gap", "flex", "inset", "flex-flow", "background-color"];
 
 impl Style {
+    /// The stroke on each side (top, right, bottom, left): the side's own, else `border`'s, as
+    /// the cascade resolves them in a browser. `none` on a side removes it.
+    pub fn side_strokes(&self) -> [Option<&Stroke>; 4] {
+        [
+            &self.border_top,
+            &self.border_right,
+            &self.border_bottom,
+            &self.border_left,
+        ]
+        .map(|s| {
+            s.as_ref()
+                .or(self.border.as_ref())
+                .filter(|s| s.style != BorderStyle::None)
+        })
+    }
+
     /// The fields a property name sets: itself for a longhand, its parts for a supported shorthand.
     pub fn longhands(name: &str) -> Option<Vec<StyleKey>> {
         use StyleKey::*;

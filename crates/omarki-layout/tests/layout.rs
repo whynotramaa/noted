@@ -104,3 +104,45 @@ fn text_wraps_and_sweep_finds_overflow() {
     assert_eq!(sweep[0].1, vec![("p".to_string(), "fixed".to_string())]);
     assert!(sweep[1].1.is_empty());
 }
+
+#[test]
+fn a_side_border_overrides_border_in_layout_and_paint() {
+    let mut doc = Doc::new("borders");
+    let page = add(&mut doc, None, Node::new(NodeKind::Page, "Home"));
+    let card = add(
+        &mut doc,
+        Some(page),
+        Node::frame("card").with_style(style(serde_json::json!({
+            "width": "100px", "height": "50px",
+            "border": "1px solid #dddddd",
+            "border-top": "4px solid #2563eb",
+            "border-left": "none"
+        }))),
+    );
+    let inner = add(
+        &mut doc,
+        Some(card),
+        Node::frame("inner").with_style(style(serde_json::json!({ "height": "10px" }))),
+    );
+    let l = omarki_layout::layout_for_paint(&doc, page, 400.0, None, &[], &ApproxText::default())
+        .unwrap();
+    let b = l
+        .by_source(card)
+        .unwrap()
+        .paint
+        .as_ref()
+        .unwrap()
+        .border
+        .unwrap();
+    assert_eq!(
+        b.widths,
+        [4.0, 1.0, 1.0, 0.0],
+        "top overrides, left removed"
+    );
+    assert_ne!(b.colors[0], b.colors[1], "each side keeps its own colour");
+    // The content box starts inside the top stroke and the missing left one.
+    let (c, i) = (l.by_source(card).unwrap(), l.by_source(inner).unwrap());
+    assert_eq!(i.y - c.y, 4.0);
+    assert_eq!(i.x - c.x, 0.0);
+    assert_eq!(i.w, 99.0, "100 minus the right stroke");
+}
