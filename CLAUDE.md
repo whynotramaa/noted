@@ -10,7 +10,7 @@ Everything visual comes from `design-system/`. Read `design-system/README.md` be
 
 - **Typefaces:** Matter (variable, 100 to 1000) for all UI and body text; Season Mix (variable, 300 to 900) for the display styles only (`display-xl`, `display`), through `--text-*-family`. No other family, no monospace. Use `--font-sans` / `--font-display`; use the `.t-num` class or `--features-numeric` for figures.
 - **Tokens only:** no raw hex, px spacing, radius, shadow, duration or easing values in screens. If a value is missing, add it to `design-system/tokens/tokens.json` and run `npm run tokens`.
-- **Icons:** Rune Icons only (`runeicons` package) through `<n-icon name="…">` or `icon()`. Duotone is the default UI style. Normal, fill and pixelated are switchable with `data-icon-style` on the root or a subtree. Glass (`variant="glass"`) is for feature moments: empty states, onboarding, hero tiles, feed kinds. Add new names to `ICON_NAMES` in `src/js/icons.js` instead of using raw ids in screens.
+- **Icons:** Rune Icons only (`runeicons` package) through `<n-icon name="…">` or `icon()`. Duotone is the default UI style. Normal, fill and pixelated are switchable with `data-icon-style` on the root or a subtree. Glass (`variant="glass"`) is for feature moments: empty states, onboarding, hero tiles, feed kinds. Add new names to `ICON_NAMES` in `src/js/icons.js` instead of using raw ids in screens. Never map two names to the same Rune id.
 - **Never a sparkles icon**, in any style. `icons.js` blocks any id containing "sparkle".
 - **Avatars:** never initials. Always Inkfolk through `<n-avatar seed="…">` or `avatarSvg()`, styles `folk` (default) or `ink`, **seeded by the user's stable ID**, never by name or email. Workspaces use their workspace ID with `shape="rounded"`.
 - **Motion:** use the duration, easing and spring tokens. Every state change animates (hover, press, select, open, close, success, error). Confetti is only for real completion moments (finishing a list, publishing, a first), never routine clicks. Everything must respect `prefers-reduced-motion`; the tokens already collapse durations to 1ms there.
@@ -22,7 +22,7 @@ Everything visual comes from `design-system/`. Read `design-system/README.md` be
 ### In the native app
 
 - `design-system/tokens/tokens.json` stays the single source of truth. `omarki-app` reads it at build time; never copy a value into Rust by hand.
-- Rune Icons come from the same `runeicons` package and the same semantic names as `src/js/icons.js`. Duotone default, control glyphs as outlines, secondary tone at `--icon-tone-mix`.
+- Rune Icons come from the same `runeicons` package and the same semantic names as `src/js/icons.js`. Duotone for every glyph, one Rune id per meaning, secondary tone at `--icon-tone-mix`.
 - Inkfolk avatars come from the vendored renderer, ported so the same seed gives the same avatar on web and desktop. Agents get avatars seeded by their agent ID.
 
 ## Engine rules

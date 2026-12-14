@@ -5,12 +5,6 @@ export const DEFAULT_ICON_STYLE = "duotone";
 
 const BLOCKED = /sparkle/i;
 
-export const CONTROL_ICONS = new Set([
-  "search", "close", "plus", "minus", "check", "more", "menu", "filter", "link", "copy", "paperclip", "external",
-  "chevron-down", "chevron-up", "chevron-left", "chevron-right",
-  "arrow-left", "arrow-right", "arrow-up-right", "arrow-down", "arrow-up", "arrow-up-down", "refresh",
-]);
-
 export const ICON_NAMES = {
   home: ["tools-house", "glass-home-round-door-2"],
   search: ["tools-search", "glass-magnifying-glass-2"],
@@ -20,7 +14,7 @@ export const ICON_NAMES = {
   "bell-off": ["tools-bell-off", "glass-bell-off-2"],
   folder: ["documents-folder", "glass-folder"],
   "folder-open": ["documents-folder-open", "glass-folder-1"],
-  "folder-plus": ["documents-folder-plus", "glass-folder-upload"],
+  "folder-plus": ["documents-folder-plus", null],
   folders: ["documents-folders", "glass-folder-2"],
   file: ["documents-file", "glass-file-bend"],
   "file-text": ["documents-file-text", "glass-file-text"],
@@ -58,7 +52,7 @@ export const ICON_NAMES = {
   branch: ["code-git-branch", null],
   plus: ["indicators-plus", null],
   minus: ["indicators-minus", null],
-  close: ["indicators-x", "glass-circle-x-1"],
+  close: ["indicators-x", null],
   check: ["indicators-check", "glass-square-check-2"],
   "check-circle": ["indicators-circle-check", "glass-circle-check-1"],
   alert: ["indicators-triangle-alert", "glass-exclamation-triangle-1"],
@@ -78,7 +72,6 @@ export const ICON_NAMES = {
   "arrow-up-down": ["arrows-arrow-up-down", null],
   more: ["layouts-grip-horizontal", "glass-circle-dots-center-1-2"],
   grip: ["layouts-grip-vertical", null],
-  menu: ["layouts-menu", null],
   grid: ["layouts-grid-2x2", null],
   kanban: ["layouts-kanban", null],
   columns: ["layouts-columns-3", null],
@@ -115,7 +108,7 @@ export const ICON_NAMES = {
   eye: ["senses-eye", "glass-eye-open-1"],
   "eye-off": ["senses-eye-off", null],
   "thumbs-up": ["senses-thumbs-up", "glass-thumbs-up"],
-  pointer: ["senses-pointer", "glass-pointer"],
+  pointer: ["arrows-arrow-up-left", "glass-pointer"],
   tag: ["money-tag", "glass-tag"],
   gift: ["money-gift", "glass-gift"],
   wallet: ["money-wallet", "glass-wallet"],
@@ -123,26 +116,26 @@ export const ICON_NAMES = {
   pause: ["playback-pause", "glass-pause-2"],
   mic: ["playback-mic", "glass-microphone-2"],
   video: ["playback-video", "glass-video-2"],
-  camera: ["playback-camera", "glass-camera-1-2"],
+  camera: [null, "glass-camera-1-2"],
   phone: ["messaging-phone", "glass-telephone"],
   server: ["code-server", "glass-server"],
   compass: ["code-compass", "glass-compass-round-2"],
   // Studio tools and canvas.
   undo: ["arrows-rotate-ccw", null],
   redo: ["arrows-rotate-cw", null],
-  frame: ["layouts-layout-grid", null],
-  rectangle: ["indicators-square-stop", null],
+  frame: ["indicators-square-stop", null],
+  rows: ["layouts-panel-top", null],
   ellipse: ["indicators-circle-dot", null],
-  text: ["messaging-message-square-text", "glass-file-text"],
+  text: ["layouts-menu", null],
+  vector: ["code-drafting-compass", null],
   hand: ["senses-hand", null],
   move: ["arrows-move", null],
   scissors: ["tools-scissors", null],
   "hug-x": ["arrows-unfold-horizontal", null],
   "hug-y": ["arrows-unfold-vertical", null],
-  "panel-left": ["layouts-panel-left", null],
   "panel-right": ["layouts-panel-right-close", null],
   "panel-bottom": ["layouts-panel-bottom", null],
-  component: ["other-puzzle", null],
+  component: ["documents-box", null],
 };
 
 const DUOTONE_STROKE = /#A4A5A6/gi;
@@ -174,7 +167,6 @@ const cache = new Map();
 
 export function iconSvg(name, { variant, title } = {}) {
   let style = variant ?? DEFAULT_ICON_STYLE;
-  if ((style === "duotone" || style === "fill") && CONTROL_ICONS.has(name)) style = "normal";
   const id = resolveIconId(name, style);
   if (!id || BLOCKED.test(id)) return "";
   const key = `${id}|${style}|${title ?? ""}`;

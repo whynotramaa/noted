@@ -1,4 +1,4 @@
-import { init, hydrate, hydrateWidgets, tokens, ICON_NAMES, ICON_STYLES, CONTROL_ICONS, setIconStyle, switchTheme, ticker, lineChart, barChart, icon } from "/src/js/index.js";
+import { init, hydrate, hydrateWidgets, tokens, ICON_NAMES, ICON_STYLES, setIconStyle, switchTheme, ticker, lineChart, barChart, icon } from "/src/js/index.js";
 import { ICONS } from "runeicons";
 import { components, groups, foundations, patterns, principles, content, accessibility } from "./specs.js";
 
@@ -29,7 +29,7 @@ function buildNav() {
 function buildCommand() {
   const list = $("#command-list");
   const sections = [...new Set(pages.map((p) => p.section))];
-  const pageIcon = { foundations: "layers", components: "puzzle", patterns: "kanban" };
+  const pageIcon = { foundations: "layers", components: "component", patterns: "kanban" };
   list.insertAdjacentHTML(
     "beforeend",
     sections
@@ -218,7 +218,7 @@ F.iconography = () => {
   return [
     hero("Foundations", "Iconography", `Rune Icons only, through <code>&lt;n-icon name&gt;</code> or <code>icon()</code>. Four switchable base styles with duotone as the default, and glass for feature moments. ${names.length} semantic names map onto ${ICONS.length} Rune ids. Sparkles are blocked in every style.`),
     section("styles", "Styles", "Set <code>data-icon-style</code> on <code>&lt;html&gt;</code> or any subtree; the top bar switches it for this whole site. Duotone tones are rewritten to <code>currentColor</code> mixes so they follow text colour in both themes.", `<div class="ds-styles">${ICON_STYLES.map((s) => `<div data-icon-style="${s}"><div class="ds-row" style="gap: var(--space-3)">${compare.map((n) => `<n-icon name="${n}" data-size="xl"></n-icon>`).join("")}</div><span class="t-label">${s}${s === "duotone" ? " · default" : ""}</span></div>`).join("")}<div><div class="ds-row" style="gap: var(--space-3)">${compare.slice(0, 4).map((n) => `<n-icon name="${n}" variant="glass" data-size="xl"></n-icon>`).join("")}</div><span class="t-label">glass · features</span></div></div>`),
-    section("controls", "Control glyphs stay outlined", "Small functional glyphs read as blobs in duotone or fill, so these always render in normal style regardless of the theme setting.", `<div class="ds-row">${[...CONTROL_ICONS].map((n) => `<span class="n-tag n-tag--outline"><n-icon name="${n}" data-size="xs"></n-icon>${n}</span>`).join("")}</div>`),
+    section("unique", "One icon, one meaning", "Every semantic name maps to its own Rune id, so an icon never stands for two things. A test fails on any duplicate.", ""),
     section("sizes", "Sizes", "", `<div class="ds-row" style="gap: var(--space-6)">${["xs", "sm", "md", "lg", "xl", "2xl"].map((s) => `<div class="ds-stack" style="justify-items: center"><n-icon name="folder" data-size="${s}"></n-icon><span class="t-caption t-tertiary">${s} · ${tokens.size[`icon-${s}`]}</span></div>`).join("")}</div>`),
     section("glass", "Glass", `For empty states, onboarding, hero tiles and feed kinds. ${glassCount} glass icons exist; a sample is below. Never in dense UI.`, `<div class="ds-glass">${ICONS.filter((i) => i.variants.glass && !/sparkle/i.test(i.id)).slice(0, 40).map((i) => `<span title="${i.id}"><n-icon name="${i.id}" variant="glass" data-size="2xl"></n-icon></span>`).join("")}</div>`),
     section("library", "Semantic names", "Click to copy. Add new names to <code>ICON_NAMES</code> in <code>src/js/icons.js</code> instead of using raw Rune ids in screens.", `<div class="n-input" style="max-width: 320px"><n-icon name="search"></n-icon><input id="icon-filter" placeholder="Filter ${names.length} icons" aria-label="Filter icons" /></div><div class="ds-icons" id="icon-grid">${names.map((n) => `<button data-copy="${n}" data-copy-label="Copy" data-name="${n}"><n-icon name="${n}" data-size="xl"></n-icon>${n}</button>`).join("")}</div>`),

@@ -93,7 +93,7 @@ The same values ship in `tokens.js`, so WAAPI (`animate(el, kf, { spring: "bounc
 `runeicons` ships five styles. Ids are shared by four of them (normal, duotone, fill, pixelated); glass is a separate set of ids. `icons.js` hides that behind semantic names: `<n-icon name="folder">` resolves to `documents-folder` in the four base styles and `glass-folder` with `variant="glass"`.
 
 - **Global style:** `data-icon-style` on `<html>` (default `duotone`). Any subtree can override it. Icons without an explicit `variant` re-render when it changes.
-- **Control glyphs** (search, close, chevrons, arrows, plus, more…) render as outlines when the style is duotone or fill. Duotone fills turn tiny glyphs into blobs.
+- **Duotone everywhere**, chevrons and arrows included. One semantic name per Rune id: an icon never stands for two things.
 - **Theming:** the package hard-codes greys. They are rewritten at render time: the primary part follows `currentColor`, the secondary tone is `currentColor` mixed down to `--icon-tone-mix`. Changing `color` recolours the whole icon with a transition, which is how active nav items, liked hearts and status icons animate.
 - **Glass** keeps its own gradients. Use it at 24px and up, on feature moments only.
 

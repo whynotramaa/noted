@@ -86,9 +86,37 @@ mod tests {
         assert!(super::ICONS.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(super::ICONS.iter().all(|(n, _)| !n.contains("sparkle")));
         for n in [
-            "layers", "frame", "text", "undo", "redo", "pointer", "hand", "eye", "lock",
+            "layers",
+            "frame",
+            "rows",
+            "columns",
+            "grid",
+            "text",
+            "vector",
+            "component",
+            "undo",
+            "redo",
+            "pointer",
+            "hand",
+            "eye",
+            "lock",
         ] {
             assert!(super::exists(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn every_icon_is_duotone() {
+        for (file, _) in super::ICONS {
+            if let Some(name) = file.strip_suffix(".svg")
+                && !name.contains('/')
+                && !name.ends_with(".tone")
+            {
+                assert!(
+                    super::exists(&format!("{name}.tone")),
+                    "`{name}` has no duotone layer"
+                );
+            }
         }
     }
 }

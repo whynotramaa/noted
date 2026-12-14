@@ -182,25 +182,46 @@ struct FieldEdit {
     error: bool,
 }
 
-fn kind_icon(k: &NodeKind) -> &'static str {
-    match k {
-        NodeKind::Page => "file",
-        NodeKind::Text { .. } => "text",
-        NodeKind::Image { .. } => "image",
-        NodeKind::Instance { .. } => "component",
-        NodeKind::Vector { .. } => "edit",
+/// How a frame lays out its children, as the layers panel shows it.
+fn arrangement(n: &Node) -> &'static str {
+    let get = |k: &str| {
+        StyleKey::from_css_name(k)
+            .and_then(|k| n.style.get_css(k, &Braces))
+            .unwrap_or_default()
+    };
+    match (get("display").as_str(), get("flex-direction").as_str()) {
+        ("grid" | "inline-grid", _) => "grid",
+        ("flex" | "inline-flex", d) if d.starts_with("column") => "rows",
+        ("flex" | "inline-flex", _) => "columns",
         _ => "frame",
     }
 }
 
-fn kind_label(k: &NodeKind) -> &'static str {
-    match k {
+/// One icon per kind of layer, never shared with another meaning.
+fn kind_icon(n: &Node) -> &'static str {
+    match n.kind {
+        NodeKind::Page => "file",
+        NodeKind::Text { .. } => "text",
+        NodeKind::Image { .. } => "image",
+        NodeKind::Instance { .. } => "component",
+        NodeKind::Vector { .. } => "vector",
+        _ => arrangement(n),
+    }
+}
+
+fn kind_label(n: &Node) -> &'static str {
+    match n.kind {
         NodeKind::Page => "Page",
         NodeKind::Text { .. } => "Text",
         NodeKind::Image { .. } => "Image",
         NodeKind::Instance { .. } => "Instance",
         NodeKind::Vector { .. } => "Vector",
-        _ => "Frame",
+        _ => match arrangement(n) {
+            "grid" => "Grid",
+            "rows" => "Stack, vertical",
+            "columns" => "Stack, horizontal",
+            _ => "Frame",
+        },
     }
 }
 
@@ -327,7 +348,7 @@ impl Studio {
                 id,
                 depth,
                 name: n.name.clone().into(),
-                icon: kind_icon(&n.kind),
+                icon: kind_icon(n),
                 parent: !kids.is_empty(),
             });
             if !self.collapsed.contains(&id) {
@@ -1397,7 +1418,7 @@ impl Studio {
                 )
                 .children(
                     tokens.into_iter().map(|(n, count, modes)| {
-                        row("sliders", n, format!("{count} · {modes} modes"))
+                        row("tag", n, format!("{count} · {modes} modes"))
                     }),
                 )
             })
@@ -1529,7 +1550,13 @@ impl Studio {
                                                             "chevron-right"
                                                         },
                                                         th.size("icon-xs"),
-                                                        th.color("text-tertiary"),
+                                                        // Framer-quiet: the twist shows on hover,
+                                                        // selection, or when it hides children.
+                                                        if hot || on || !open {
+                                                            th.color("text-tertiary")
+                                                        } else {
+                                                            gpui::transparent_black()
+                                                        },
                                                         mix,
                                                     ))
                                                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -1545,7 +1572,7 @@ impl Studio {
                                         .child(icon(
                                             r.icon,
                                             th.size("icon-sm"),
-                                            if on {
+                                            if on || r.icon == "component" {
                                                 th.color("accent")
                                             } else {
                                                 th.color("icon-secondary")
@@ -1841,7 +1868,7 @@ impl Studio {
                         .gap(th.space("3"))
                         .px(th.space("6"))
                         .py(th.space("16"))
-                        .child(icon("pointer", th.size("icon-2xl"), th.color("icon-secondary"), th.tone_mix()))
+                        .child(crate::ds::icons::glass("sliders", th.size("icon-2xl") * 2.))
                         .child(div().t(th, "label").text_color(th.color("text-primary")).child("Nothing selected"))
                         .child(
                             div()
@@ -1899,7 +1926,7 @@ impl Studio {
                                 .rounded(th.radius("lg"))
                                 .bg(th.color("accent-wash"))
                                 .child(icon(
-                                    kind_icon(&n.kind),
+                                    kind_icon(&n),
                                     th.size("icon-md"),
                                     th.color("accent"),
                                     th.tone_mix(),
@@ -1924,11 +1951,11 @@ impl Studio {
                                         .child(match &bx {
                                             Some(b) => format!(
                                                 "{} · {} × {}",
-                                                kind_label(&n.kind),
+                                                kind_label(&n),
                                                 b.w.round(),
                                                 b.h.round()
                                             ),
-                                            None => kind_label(&n.kind).to_string(),
+                                            None => kind_label(&n).to_string(),
                                         }),
                                 ),
                         )

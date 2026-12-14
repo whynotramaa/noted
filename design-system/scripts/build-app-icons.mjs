@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { buildSvg, getIconById } from "runeicons";
 
 globalThis.HTMLElement ??= class {};
-const { ICON_NAMES, CONTROL_ICONS } = await import("../src/js/icons.js");
+const { ICON_NAMES } = await import("../src/js/icons.js");
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "..", "crates", "omarki-app", "assets", "icons");
@@ -19,6 +19,16 @@ const STROKE = /#A4A5A6/gi;
 const TONE = /#(DDDDDD|D9D9D9|F3F3F3)/gi;
 const INK = /#1C1F21/gi;
 const SOLID = "#000000";
+
+// One meaning per glyph: two names on the same Rune id is a build error.
+for (const k of [0, 1]) {
+  const seen = new Map();
+  for (const [name, ids] of Object.entries(ICON_NAMES)) {
+    const id = ids[k];
+    if (id && seen.has(id)) throw new Error(`"${name}" and "${seen.get(id)}" both use ${id}`);
+    if (id) seen.set(id, name);
+  }
+}
 
 let count = 0;
 mkdirSync(join(out, "glass"), { recursive: true });
@@ -35,13 +45,11 @@ for (const [name, [base]] of Object.entries(ICON_NAMES)) {
   if (!base || /sparkle/i.test(name) || /sparkle/i.test(base)) continue;
   const entry = getIconById(base);
   if (!entry) throw new Error(`runeicons has no "${base}" for "${name}"`);
-  const style = CONTROL_ICONS.has(name) || !entry.variants.duotone ? "normal" : "duotone";
-  const svg = buildSvg(entry, style, {});
-  if (style === "duotone") {
+  if (!entry.variants.duotone) throw new Error(`"${name}" (${base}) has no duotone variant`);
+  const svg = buildSvg(entry, "duotone", {});
+  {
     writeFileSync(join(out, `${name}.svg`), svg.replace(TONE, "none").replace(STROKE, SOLID).replace(INK, SOLID));
     writeFileSync(join(out, `${name}.tone.svg`), svg.replace(STROKE, "none").replace(INK, "none").replace(TONE, SOLID));
-  } else {
-    writeFileSync(join(out, `${name}.svg`), svg.replace(/#[0-9a-f]{6}/gi, SOLID));
   }
   count++;
 }
