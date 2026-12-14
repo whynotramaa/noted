@@ -3997,6 +3997,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "fontdb 0.24.0",
  "gpui",
  "gpui_platform",
  "log",

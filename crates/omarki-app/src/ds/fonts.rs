@@ -106,3 +106,89 @@ mod tests {
         assert!(super::is_generic("sans-serif") && !super::is_generic("Inter"));
     }
 }
+
+/// One family as the Fonts page shows it: the weights it really has and, when it came from the
+/// workspace, the files that brought it.
+#[derive(Clone, Debug, Default)]
+pub struct Family {
+    pub name: String,
+    /// Weights rounded to the CSS hundreds, 100 to 900.
+    pub weights: std::collections::BTreeSet<u16>,
+    pub italic: bool,
+    pub added: Vec<PathBuf>,
+}
+
+/// Every family this machine can draw, from the system, the bundled fonts and the workspace's
+/// own fonts, read from the files themselves. Slow enough to keep off the UI thread.
+pub fn catalog(workspace: &std::path::Path) -> Vec<Family> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    db.load_fonts_dir(dir());
+    let mine = workspace_dir(workspace);
+    db.load_fonts_dir(&mine);
+    let mut by: std::collections::BTreeMap<String, Family> = Default::default();
+    for face in db.faces() {
+        let Some((name, _)) = face.families.first() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let f = by.entry(name.to_lowercase()).or_insert_with(|| Family {
+            name: name.clone(),
+            ..Family::default()
+        });
+        f.weights.insert(bucket(face.weight.0));
+        f.italic |= face.style != fontdb::Style::Normal;
+        if let fontdb::Source::File(p) = &face.source
+            && p.starts_with(&mine)
+            && !f.added.contains(p)
+        {
+            f.added.push(p.clone());
+        }
+    }
+    by.into_values().collect()
+}
+
+/// A font weight rounded to the nearest CSS hundred.
+pub fn bucket(w: u16) -> u16 {
+    (w.saturating_add(50) / 100 * 100).clamp(100, 900)
+}
+
+/// The name a weight goes by.
+pub fn weight_name(w: u16) -> &'static str {
+    match w {
+        100 => "Thin",
+        200 => "ExtraLight",
+        300 => "Light",
+        400 => "Regular",
+        500 => "Medium",
+        600 => "SemiBold",
+        700 => "Bold",
+        800 => "ExtraBold",
+        _ => "Black",
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    #[test]
+    fn reads_the_weights_each_family_has() {
+        // The licensed font files stay out of the repo; without them there is nothing to read.
+        if super::font_files(&super::dir()).is_empty() {
+            return;
+        }
+        let cat = super::catalog(std::path::Path::new("/nonexistent"));
+        let season = cat
+            .iter()
+            .find(|f| f.name == "Season Mix")
+            .expect("bundled");
+        assert_eq!(
+            season.weights.iter().copied().collect::<Vec<_>>(),
+            vec![400, 500, 600, 700]
+        );
+        assert!(season.added.is_empty());
+        assert_eq!(super::bucket(450), 500);
+        assert_eq!(super::bucket(1000), 900);
+    }
+}

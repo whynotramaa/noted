@@ -22,6 +22,7 @@ log = "0.4"
 ulid.workspace = true
 serde_json.workspace = true
 env_logger = { version = "0.11", default-features = false }
+fontdb = "0.24"
 
 [lints]
 workspace = true

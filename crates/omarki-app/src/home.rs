@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use gpui::AnimationExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, EventEmitter, InteractiveElement, IntoElement,
@@ -17,6 +18,7 @@ use omarki_store::{LibraryItem, Workspace};
 
 use crate::canvas::{self as paint, Chrome, GpuiText, Overlay, View};
 use crate::ds::avatar::{Shape, avatar, local_user_id};
+use crate::ds::fonts::{Family, weight_name};
 use crate::ds::icons::{glass, icon};
 use crate::ds::motion::Motion;
 use crate::ds::tokens::{Mode, Theme};
@@ -57,12 +59,36 @@ pub struct Home {
     used: Vec<(String, usize)>,
     /// Font files added to this workspace.
     added: Vec<PathBuf>,
-    /// Every family this machine can draw, bundled and added fonts included.
-    installed: Vec<String>,
+    /// Every family this machine can draw, with the weights each one really has.
+    catalog: Vec<Family>,
+    /// The weight every specimen on the Fonts page is drawn at.
+    weight: u16,
+    /// Fonts page filter: all, used in the workspace, added to it.
+    filter: usize,
+    /// A drag on the weight control: where it started and the weight it started from.
+    scrub: Option<(gpui::Pixels, u16)>,
+    /// The font card under the pointer, where the pointer is, and what the card's pill says.
+    follow: Option<(usize, gpui::Point<gpui::Pixels>, String)>,
     _fonts: Option<Task<()>>,
+    _catalog: Option<Task<()>>,
+}
+
+/// Reads the font catalogue off the UI thread and hands it to the page.
+fn load_catalog(root: PathBuf, cx: &mut Context<Home>) -> Task<()> {
+    let job = cx.background_spawn(async move { crate::ds::fonts::catalog(&root) });
+    cx.spawn(async move |this, cx| {
+        let cat = job.await;
+        let _ = this.update(cx, |s, cx| {
+            s.catalog = cat;
+            cx.notify();
+        });
+    })
 }
 
 impl EventEmitter<Open> for Home {}
+
+/// What every font card is set in: a pangram, so each letter of the alphabet shows its shape.
+const SPECIMEN: &str = "Sphinx of black quartz, judge my vow.";
 
 /// "just now", "4 min ago", "3 h ago", "2 days ago".
 pub fn ago(secs: u64) -> String {
@@ -132,7 +158,7 @@ impl Home {
                     let secs = now.duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
                     Card {
                         title: title.into(),
-                        meta: format!("Edited {} · {} layers", ago(secs), doc.len()).into(),
+                        meta: ago(secs).into(),
                         thumb: thumb_of(&doc, page, &text),
                         source: Source::File(path),
                     }
@@ -144,13 +170,13 @@ impl Home {
             let templates = vec![
                 Card {
                     title: "Blank".into(),
-                    meta: "One empty page".into(),
+                    meta: "Empty page".into(),
                     source: Source::Blank,
                     thumb: None,
                 },
                 Card {
                     title: title.into(),
-                    meta: format!("Landing page · {} layers", doc.len()).into(),
+                    meta: "Template".into(),
                     thumb: thumb_of(&doc, page, &text),
                     source: Source::Sample,
                 },
@@ -181,10 +207,15 @@ impl Home {
             added: crate::ds::fonts::font_files(
                 &crate::ds::fonts::workspace_dir(&workspace_root()),
             ),
-            installed: installed(cx),
+            catalog: Vec::new(),
+            weight: 400,
+            filter: 0,
+            scrub: None,
+            follow: None,
             root: workspace_root(),
             used: Vec::new(),
             _fonts: None,
+            _catalog: Some(load_catalog(workspace_root(), cx)),
             _load: Some(load),
         }
     }
@@ -338,6 +369,57 @@ impl Home {
             )
     }
 
+    /// The radius of anything inset `inset` inside a card, so its corners run parallel to the
+    /// card's: outer radius, less the border, less the inset.
+    fn inner_radius(&self, inset: gpui::Pixels) -> gpui::Pixels {
+        let th = &self.th;
+        (th.comp_px("card", "radius") - th.border_width("thin") - inset).max(gpui::px(0.))
+    }
+
+    /// A card that opens `source`: its background eases on hover, and the same colour is handed
+    /// to `body` so a thumbnail's corner mask always matches what is behind it.
+    fn opener(
+        &self,
+        key: SharedString,
+        source: Source,
+        cx: &mut Context<Self>,
+        body: impl Fn(gpui::Hsla) -> gpui::Div + 'static,
+    ) -> AnyElement {
+        let th = &self.th;
+        let hot = self.motion.is_hot(&key);
+        let ground = if hot {
+            solid_hover(th)
+        } else {
+            th.comp_color("card", "bg")
+        };
+        let border = if hot {
+            th.comp_color("card", "border-hover")
+        } else {
+            th.comp_color("card", "border")
+        };
+        let (radius, width) = (th.comp_px("card", "radius"), th.border_width("thin"));
+        let open = Rc::new(
+            cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(Open(source.clone()))),
+        );
+        let m = self.motion.clone();
+        let k = key.clone();
+        self.motion.tint(key, ground, move |c| {
+            let open = open.clone();
+            m.hoverable(
+                body(c)
+                    .id(gpui::ElementId::Name(k.clone()))
+                    .rounded(radius)
+                    .border(width)
+                    .border_color(border)
+                    .bg(c)
+                    .cursor_pointer()
+                    .on_click(move |e, w, cx| open(e, w, cx)),
+                k.clone(),
+            )
+        })
+    }
+
+    /// A recent file: thumbnail, name, when it was last edited. Nothing else to read.
     fn card(
         &self,
         key: &str,
@@ -345,106 +427,108 @@ impl Home {
         width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let th = &self.th;
-        let key: SharedString = key.to_string().into();
-        let hot = self.motion.is_hot(&key);
-        // The card is a third of the content width, less the gaps and its own padding.
-        let thumb_h = (width - th.space("2") * 2.) * 0.625;
+        let th = self.th.clone();
+        let inset = th.space("1-5");
+        let radius = self.inner_radius(inset);
+        let thumb_h = (width - inset * 2.) * 0.625;
         let chrome = self.chrome;
-        let thumb = card.thumb.clone();
-        let source = card.source.clone();
-        let el = div()
-            .id(gpui::ElementId::Name(key.clone()))
-            .flex()
-            .flex_col()
-            .w_full()
-            .p(th.space("2"))
-            .gap(th.space("3"))
-            .rounded(th.comp_px("card", "radius"))
-            .border(th.border_width("thin"))
-            .border_color(if hot {
-                th.comp_color("card", "border-hover")
-            } else {
-                th.comp_color("card", "border")
-            })
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(source.clone()))))
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(thumb_h)
-                    .rounded(th.radius("xl"))
-                    .overflow_hidden()
-                    .bg(th.color("bg-canvas"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .map(|d| match thumb {
-                        Some(l) => d.child(
-                            canvas(
-                                |_, _, _| {},
-                                move |b, _, window, cx| {
-                                    let (page_w, page_h) =
-                                        l.boxes.iter().fold((1.0, 1.0), |(w, h), b| {
-                                            (f32::max(w, b.x + b.w), f32::max(h, b.y + b.h))
-                                        });
-                                    let zoom = f32::from(b.size.width) / page_w;
-                                    // A short page sits in the middle; a tall one shows its top.
-                                    let spare = (f32::from(b.size.height) - page_h * zoom).max(0.0);
-                                    let view = View {
-                                        origin: b.origin
-                                            + gpui::point(gpui::px(0.), gpui::px(spare / 2.)),
-                                        zoom,
-                                    };
-                                    paint::paint(
-                                        &l,
-                                        view,
-                                        b,
-                                        Overlay::default(),
-                                        chrome,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )
-                            .size_full(),
-                        ),
-                        None => d.child(icon(
-                            "file-plus",
-                            th.size("icon-2xl"),
-                            th.color("icon-secondary"),
-                            th.tone_mix(),
-                        )),
-                    }),
-            )
-            .child(
+        let card = card.clone();
+        self.opener(
+            key.to_string().into(),
+            card.source.clone(),
+            cx,
+            move |ground| {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(th.space("0-5"))
-                    .px(th.space("2"))
-                    .pb(th.space("2"))
+                    .w_full()
+                    .p(inset)
+                    .child(div().w_full().h(thumb_h).child(thumb(
+                        &th,
+                        chrome,
+                        card.thumb.clone(),
+                        "file-plus",
+                        radius,
+                        ground,
+                    )))
                     .child(
                         div()
-                            .t(th, "label")
-                            .text_color(th.color("text-primary"))
-                            .child(card.title.clone()),
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .gap(th.space("2"))
+                            .px(th.space("1-5"))
+                            .pt(th.space("2-5"))
+                            .pb(th.space("1-5"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .t(&th, "label")
+                                    .text_color(th.color("text-primary"))
+                                    .child(card.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .t(&th, "caption")
+                                    .text_color(th.color("text-tertiary"))
+                                    .child(card.meta.clone()),
+                            ),
+                    )
+            },
+        )
+    }
+
+    /// A small "start from" tile: a mini thumbnail and a name, one click to open.
+    fn tile(&self, i: usize, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+        let th = self.th.clone();
+        let inset = th.space("1-5");
+        let radius = self.inner_radius(inset);
+        let chrome = self.chrome;
+        let card = card.clone();
+        self.opener(
+            format!("start-{i}").into(),
+            card.source.clone(),
+            cx,
+            move |ground| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(th.space("3"))
+                    .p(inset)
+                    .pr(th.space("5"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(th.space("16"))
+                            .h(th.space("10"))
+                            .child(thumb(
+                                &th,
+                                chrome,
+                                card.thumb.clone(),
+                                "plus",
+                                radius,
+                                ground,
+                            )),
                     )
                     .child(
                         div()
-                            .t(th, "caption")
-                            .text_color(th.color("text-tertiary"))
-                            .child(card.meta.clone()),
-                    ),
-            );
-        self.motion.bg(
-            self.motion.hoverable(el, key.clone()),
-            key,
-            if hot {
-                th.color("bg-hover")
-            } else {
-                th.comp_color("card", "bg")
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .t(&th, "label")
+                                    .text_color(th.color("text-primary"))
+                                    .child(card.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .t(&th, "caption")
+                                    .text_color(th.color("text-tertiary"))
+                                    .child(card.meta.clone()),
+                            ),
+                    )
             },
         )
     }
@@ -501,25 +585,45 @@ impl Home {
             .into_any_element()
     }
 
+    /// A titled block: a small heading, then its content right under it.
+    fn section(&self, title: &'static str, note: Option<String>, body: AnyElement) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(self.th.space("3"))
+            .child(self.heading(title, note))
+            .child(body)
+            .into_any_element()
+    }
+
     fn grid(&self, prefix: &str, cards: &[Card], cx: &mut Context<Self>) -> AnyElement {
         let th = &self.th;
-        let gap = th.space("4");
-        let width = (th.layout("content-max") - gap * 2.) / 3.;
+        let gap = th.space("3");
+        let width = (th.layout("content-max") - gap * 3.) / 4.;
+        let mut out = Vec::new();
+        for (i, c) in cards.iter().enumerate() {
+            out.push(self.card(&format!("{prefix}-{i}"), c, width, cx));
+        }
         div()
             .grid()
-            .grid_cols(3)
+            .grid_cols(4)
             .gap(gap)
-            .children(
-                cards
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| self.card(&format!("{prefix}-{i}"), c, width, cx)),
-            )
+            .children(out)
             .into_any_element()
     }
 
     fn home(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let th = &self.th;
+        let mut tiles = Vec::new();
+        for (i, c) in self.templates.clone().iter().enumerate() {
+            tiles.push(self.tile(i, c, cx));
+        }
+        let start = div()
+            .flex()
+            .flex_wrap()
+            .gap(th.space("3"))
+            .children(tiles)
+            .into_any_element();
         let recent = if self.loading {
             div()
                 .t(th, "body-sm")
@@ -530,17 +634,14 @@ impl Home {
             self.empty(
                 "file-plus",
                 "No files here yet",
-                "Start from a template below, or save a file into this workspace and it shows up here.",
+                "Start from a blank page or a template above.",
             )
         } else {
             self.grid("recent", &self.recent.clone(), cx)
         };
         vec![
-            self.heading("Recent", None),
-            recent,
-            div().h(th.space("4")).into_any_element(),
-            self.heading("Start from", None),
-            self.grid("template", &self.templates.clone(), cx),
+            self.section("New", None, start),
+            self.section("Recent", None, recent),
         ]
     }
 
@@ -569,7 +670,7 @@ impl Home {
             let _ = this.update(cx, |s, cx| {
                 crate::ds::fonts::load_files(cx, &copied);
                 s.added = crate::ds::fonts::font_files(&dir);
-                s.installed = installed(cx);
+                s._catalog = Some(load_catalog(s.root.clone(), cx));
                 cx.notify();
             });
         }));
@@ -579,189 +680,367 @@ impl Home {
     fn remove_font(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if std::fs::remove_file(&path).is_ok() {
             self.added.retain(|p| *p != path);
+            self._catalog = Some(load_catalog(self.root.clone(), cx));
             cx.notify();
         }
     }
 
-    fn font_row(
+    /// One family: a pangram set in it at the page's weight, in a frame of fixed height so every
+    /// card in the grid matches; under it the name, what it's for here, and a pip per CSS weight,
+    /// filled where the family has one. Clicking a pip sets the page's weight.
+    fn font_card(
         &self,
+        i: usize,
         name: &str,
-        meta: String,
-        status: Option<(&'static str, &'static str)>,
-        preview: bool,
-    ) -> gpui::Div {
+        fam: Option<&Family>,
+        used: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let th = &self.th;
+        let key: SharedString = format!("font-{i}").into();
+        let hot = self.motion.is_hot(&key);
+        let weights: Vec<u16> = fam
+            .map(|f| f.weights.iter().copied().collect())
+            .unwrap_or_default();
+        // The face the text system will draw: the family's nearest weight to the page's.
+        let shown = weights
+            .iter()
+            .copied()
+            .min_by_key(|w| w.abs_diff(self.weight))
+            .unwrap_or(self.weight);
+        let spec = th.text("h1");
+        let missing = fam.is_none();
+        let mut status: Vec<String> = Vec::new();
+        let mut tone = "text-tertiary";
+        match (missing, used, fam.is_some_and(|f| !f.added.is_empty())) {
+            (true, n, _) => {
+                status.push(format!("Missing · used in {}", files(n)));
+                tone = "danger";
+            }
+            (_, 0, true) => status.push("Added".into()),
+            (_, 0, _) => {}
+            (_, n, _) => status.push(format!("Used in {}", files(n))),
+        }
+        if !missing && shown != self.weight {
+            status.push(format!("{} instead", weight_name(shown)));
+        }
+        let mut pips = Vec::new();
+        for w in (100..=900).step_by(100) {
+            let has = weights.contains(&w);
+            let on = has && w == shown;
+            pips.push(
+                div()
+                    .id(("pip", i * 1000 + w as usize))
+                    .size(th.space("2"))
+                    .rounded(th.radius("pill"))
+                    .border(th.border_width("thin"))
+                    .border_color(if has {
+                        gpui::transparent_black()
+                    } else {
+                        th.color("border-default")
+                    })
+                    .bg(if on {
+                        th.color("accent")
+                    } else if has {
+                        th.color("text-tertiary")
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(has, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |s, _, _, cx| {
+                            s.weight = w;
+                            cx.notify();
+                        }))
+                    }),
+            );
+        }
+        let trash = fam.filter(|f| !f.added.is_empty()).map(|f| {
+            let paths = f.added.clone();
+            let this = cx.entity().downgrade();
+            ui::icon_button(
+                th,
+                &self.motion,
+                format!("font-remove-{i}"),
+                "trash",
+                false,
+                move |_, _, cx| {
+                    let paths = paths.clone();
+                    let _ = this.update(cx, |s, cx| {
+                        for p in paths {
+                            s.remove_font(p, cx);
+                        }
+                    });
+                },
+            )
+        });
+        let label = fam.map(offer);
+        let el = div()
+            .id(gpui::ElementId::Name(key.clone()))
+            .flex()
+            .flex_col()
+            .rounded(th.comp_px("card", "radius"))
+            .border(th.border_width("thin"))
+            .border_color(if hot {
+                th.comp_color("card", "border-hover")
+            } else {
+                th.comp_color("card", "border")
+            })
+            .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
+                s.follow = label.clone().map(|l| (i, e.position, l));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .h(gpui::px(spec.line * 3.))
+                    .m(th.space("5"))
+                    .mb(th.space("4"))
+                    .overflow_hidden()
+                    .text_size(gpui::px(spec.size))
+                    .line_height(gpui::px(spec.line))
+                    .font_weight(gpui::FontWeight(shown as f32))
+                    .when(!missing, |d| {
+                        d.font_family(SharedString::from(name.to_string()))
+                    })
+                    .text_color(if missing {
+                        th.color("text-tertiary")
+                    } else {
+                        th.color("text-primary")
+                    })
+                    .child(SPECIMEN),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(th.space("3"))
+                    .px(th.space("5"))
+                    .py(th.space("3-5"))
+                    .border_t(th.border_width("thin"))
+                    .border_color(th.color("border-subtle"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .t(th, "label")
+                                    .text_color(th.color("text-primary"))
+                                    .child(name.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .t(th, "caption")
+                                    .text_color(th.color(tone))
+                                    // A non-breaking space keeps every footer the same height.
+                                    .child(if status.is_empty() {
+                                        "\u{a0}".to_string()
+                                    } else {
+                                        status.join(" · ")
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(th.space("2"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(th.space("1"))
+                                    .children(pips),
+                            )
+                            .children(trash),
+                    ),
+            );
+        self.motion.bg(
+            self.motion.hoverable(el, key.clone()),
+            key,
+            if hot {
+                th.color("bg-hover")
+            } else {
+                th.comp_color("card", "bg")
+            },
+        )
+    }
+
+    /// The pill that rides beside the pointer over a font card. It starts as a dot and unrolls
+    /// into the label: GPUI can't hide or draw the system cursor, so it follows instead.
+    fn follower(&self) -> Option<AnyElement> {
+        let (i, at, label) = self.follow.clone()?;
+        if !self.motion.is_hot(&format!("font-{i}")) {
+            return None;
+        }
+        let th = &self.th;
+        let (dot, h) = (th.space("2"), th.size("control-xs"));
+        let wide = th.space("24") * 2.;
+        let pad = th.space("2-5");
+        let off = th.space("4");
+        let ease = crate::ds::motion::ease(th, "out");
+        let dur = if self.motion.reduced {
+            std::time::Duration::from_millis(1)
+        } else {
+            std::time::Duration::from_secs_f32(th.duration_ms("moderate") / 1000.0)
+        };
+        let (bg, fg) = (th.color("accent"), th.color("text-on-accent"));
+        let size = th.text("caption");
+        Some(
+            div()
+                .id(("follow", i))
+                .absolute()
+                .left(at.x + off)
+                .top(at.y + off)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .rounded(th.radius("pill"))
+                .bg(bg)
+                .text_color(fg)
+                .text_size(gpui::px(size.size))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(label)
+                .with_animation(
+                    ("follow-morph", i),
+                    gpui::Animation::new(dur).with_easing(ease),
+                    move |d, t| {
+                        let lerp = |a: gpui::Pixels, b: gpui::Pixels| a + (b - a) * t;
+                        d.h(lerp(dot, h))
+                            .max_w(lerp(dot, wide))
+                            .min_w(dot)
+                            .px(lerp(gpui::px(0.), pad))
+                            .text_color(fg.opacity(t))
+                    },
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The weight every specimen is drawn at: step it with the arrows or drag the number.
+    fn weight_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.th;
+        let step = |d: i32| {
+            cx.listener(move |s: &mut Home, _: &gpui::ClickEvent, _, cx| {
+                s.weight = (s.weight as i32 + d * 100).clamp(100, 900) as u16;
+                cx.notify();
+            })
+        };
+        let (down, up) = (step(-1), step(1));
         div()
             .flex()
             .items_center()
-            .gap(th.space("4"))
-            .h(th.size("control-xl"))
-            .px(th.space("3"))
-            .border_b(th.border_width("thin"))
-            .border_color(th.color("border-subtle"))
+            .h(th.size("control-sm"))
+            .rounded(th.radius("pill"))
+            .border(th.border_width("thin"))
+            .border_color(th.color("border-default"))
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "weight-down",
+                "chevron-left",
+                false,
+                down,
+            ))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .t(th, "body-lg")
-                    .text_color(th.color("text-primary"))
-                    // Previews at heading size: at body size a typeface's details (serifs,
-                    // terminals) fall under a pixel and every family reads as the same sans.
-                    .when(preview, |d| {
-                        let h = th.text("h2");
-                        d.font_family(SharedString::from(name.to_string()))
-                            .text_size(gpui::px(h.size))
-                            .line_height(gpui::px(h.line))
-                    })
-                    .child(name.to_string()),
+                    .id("weight-scrub")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(th.space("1-5"))
+                    .min_w(th.space("24"))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
+                            s.scrub = Some((e.position.x, s.weight));
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .t(th, "label")
+                            .text_color(th.color("text-primary"))
+                            .child(self.weight.to_string()),
+                    )
+                    .child(
+                        div()
+                            .t(th, "caption")
+                            .text_color(th.color("text-tertiary"))
+                            .child(weight_name(self.weight)),
+                    ),
             )
-            .child(
-                div()
-                    .t(th, "caption")
-                    .text_color(th.color("text-tertiary"))
-                    .child(meta),
-            )
-            .when_some(status, |d, (label, tone)| {
-                d.child(
-                    div()
-                        .h(th.comp_px("tag", "height"))
-                        .px(th.comp_px("tag", "padding-x"))
-                        .flex()
-                        .items_center()
-                        .rounded(th.comp_px("tag", "radius"))
-                        .border(th.border_width("thin"))
-                        .border_color(th.color("border-subtle"))
-                        .t(th, "caption")
-                        .text_color(th.color(tone))
-                        .child(label),
-                )
-            })
+            .child(ui::icon_button(
+                th,
+                &self.motion,
+                "weight-up",
+                "chevron-right",
+                false,
+                up,
+            ))
+            .into_any_element()
     }
 
     fn fonts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let th = &self.th;
-        let has = |f: &str| self.installed.iter().any(|i| i.eq_ignore_ascii_case(f));
-        let missing = self
+        let find = |n: &str| self.catalog.iter().find(|f| f.name.eq_ignore_ascii_case(n));
+        // Families the files use come first, most used first, missing ones included; then
+        // added families; then everything else on this computer, A to Z.
+        let mut list: Vec<(String, Option<&Family>, usize)> = self
             .used
             .iter()
-            .filter(|(f, _)| !crate::ds::fonts::is_generic(f) && !has(f))
-            .count();
-        let mut out = vec![self.heading(
-            "Used in this workspace",
-            Some(match missing {
-                0 => format!("{} families", self.used.len()),
-                n => format!("{} families · {n} missing", self.used.len()),
-            }),
-        )];
-        if self.used.is_empty() {
-            out.push(self.empty(
-                "file-text",
-                "No text yet",
-                "Families your files ask for show here, with a warning when this computer cannot draw one.",
-            ));
-        } else {
-            out.push(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_x(th.space("6"))
-                    .children(self.used.iter().map(|(f, n)| {
-                        let generic = crate::ds::fonts::is_generic(f);
-                        let ok = generic || has(f);
-                        let files = if *n == 1 {
-                            "1 file".to_string()
-                        } else {
-                            format!("{n} files")
-                        };
-                        self.font_row(
-                            f,
-                            files,
-                            Some(match (generic, ok) {
-                                (true, _) => ("Generic", "text-tertiary"),
-                                (_, true) => ("Installed", "success"),
-                                _ => ("Missing", "danger"),
-                            }),
-                            ok,
-                        )
-                    }))
-                    .into_any_element(),
-            );
+            .filter(|(f, _)| !crate::ds::fonts::is_generic(f))
+            .map(|(f, n)| (f.clone(), find(f), *n))
+            .collect();
+        let mut rest: Vec<&Family> = self
+            .catalog
+            .iter()
+            .filter(|c| !list.iter().any(|(n, _, _)| c.name.eq_ignore_ascii_case(n)))
+            .collect();
+        rest.sort_by_key(|f| (f.added.is_empty(), f.name.to_lowercase()));
+        list.extend(rest.into_iter().map(|f| (f.name.clone(), Some(f), 0)));
+        list.retain(|(_, f, n)| match self.filter {
+            1 => *n > 0,
+            2 => f.is_some_and(|f| !f.added.is_empty()),
+            _ => true,
+        });
+        if list.is_empty() {
+            return vec![match self.filter {
+                1 => self.empty(
+                    "file-text",
+                    "No text yet",
+                    "Families your files use show here, flagged when this computer can't draw one.",
+                ),
+                2 => self.empty(
+                    "upload",
+                    "No fonts added",
+                    "Added fonts travel with the workspace, so every file here can use them.",
+                ),
+                _ => self.empty(
+                    "file-text",
+                    "Reading fonts…",
+                    "Looking through this computer's fonts.",
+                ),
+            }];
         }
-        out.push(div().h(th.space("4")).into_any_element());
-        out.push(self.heading(
-            "Added to this workspace",
-            Some(match self.added.len() {
-                1 => "1 file · kept in .omarki/fonts".to_string(),
-                n => format!("{n} files · kept in .omarki/fonts"),
-            }),
-        ));
-        if self.added.is_empty() {
-            out.push(self.empty(
-                "upload",
-                "No fonts added",
-                "Add .ttf or .otf files and they load for every file in this workspace, on any machine that opens it.",
-            ));
-        } else {
-            out.push(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_x(th.space("6"))
-                    .children(self.added.iter().enumerate().map(|(i, p)| {
-                        let path = p.clone();
-                        let file = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                        let this = cx.entity().downgrade();
-                        self.font_row(&file, format!("{} KB", size.div_ceil(1024)), None, false)
-                            .child(ui::icon_button(
-                                th,
-                                &self.motion,
-                                format!("font-remove-{i}"),
-                                "trash",
-                                false,
-                                move |_, _, cx| {
-                                    let path = path.clone();
-                                    let _ = this.update(cx, |s, cx| s.remove_font(path, cx));
-                                },
-                            ))
-                    }))
-                    .into_any_element(),
-            );
+        let mut cards = Vec::new();
+        for (i, (name, fam, used)) in list.iter().enumerate() {
+            cards.push(self.font_card(i, name, *fam, *used, cx));
         }
-        out.push(div().h(th.space("4")).into_any_element());
-        out.push(self.heading(
-            "On this computer",
-            Some(format!("{} families", self.installed.len())),
-        ));
-        out.push(
+        vec![
             div()
                 .grid()
-                .grid_cols(2)
-                .gap_x(th.space("6"))
-                .children(self.installed.iter().map(|f| {
-                    let used = self
-                        .used
-                        .iter()
-                        .find(|(u, _)| u.eq_ignore_ascii_case(f))
-                        .map(|(_, n)| *n);
-                    self.font_row(
-                        f,
-                        match used {
-                            Some(1) => "used in 1 file".into(),
-                            Some(n) => format!("used in {n} files"),
-                            None => String::new(),
-                        },
-                        None,
-                        true,
-                    )
-                }))
+                .grid_cols(3)
+                .gap(th.space("3"))
+                .children(cards)
                 .into_any_element(),
-        );
-        out
+        ]
     }
 
     fn library(&self) -> Vec<AnyElement> {
@@ -818,11 +1097,73 @@ impl Render for Home {
             1 => ("Library", self.library()),
             _ => ("Fonts", self.fonts(cx)),
         };
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if self.section == 2 {
+            let filter = ui::tabs(
+                &th,
+                &self.motion,
+                "font-filter",
+                &["All", "Used", "Added"],
+                self.filter,
+                {
+                    let this = cx.entity().downgrade();
+                    move |i, _, cx| {
+                        let _ = this.update(cx, |s, cx| {
+                            s.filter = i;
+                            cx.notify();
+                        });
+                    }
+                },
+            );
+            actions.push(
+                div()
+                    .w(th.space("24") * 2.5)
+                    .child(filter)
+                    .into_any_element(),
+            );
+            actions.push(self.weight_control(cx));
+            let add = ui::button(
+                &th,
+                &self.motion,
+                "home-add-fonts",
+                "Add fonts",
+                Some("upload"),
+                Variant::Secondary,
+            );
+            actions.push(
+                div()
+                    .id("home-add-fonts-wrap")
+                    .on_click(cx.listener(|s, _, _, cx| s.add_fonts(cx)))
+                    .child(add)
+                    .into_any_element(),
+            );
+        }
+        let gap = th.space("6");
+        let follower = self.follower();
         div()
+            .relative()
             .flex()
             .size_full()
             .bg(th.color("bg-app"))
             .text_color(th.color("text-primary"))
+            .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((x0, w0)) = s.scrub {
+                    let steps = (f32::from(e.position.x - x0) / f32::from(gap)).round() as i32;
+                    let w = (w0 as i32 + steps * 100).clamp(100, 900) as u16;
+                    if w != s.weight {
+                        s.weight = w;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if s.scrub.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.sidebar(cx))
             .child(
                 div()
@@ -835,80 +1176,130 @@ impl Render for Home {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(th.space("4"))
+                            .gap(th.space("8"))
                             .w_full()
                             .max_w(th.layout("content-max"))
                             .mx_auto()
-                            .py(th.space("10"))
+                            .pt(th.space("8"))
+                            .pb(th.space("12"))
                             .child(
                                 div()
                                     .flex()
-                                    .items_end()
+                                    .items_center()
                                     .justify_between()
-                                    .pb(th.space("4"))
+                                    .gap(th.space("4"))
+                                    .min_h(th.size("control-md"))
                                     .child(
                                         div()
-                                            .t(&th, "display")
+                                            .t(&th, "h2")
                                             .text_color(th.color("text-primary"))
                                             .child(title),
                                     )
                                     .child(
                                         div()
                                             .flex()
-                                            .gap(th.space("2"))
-                                            .when(self.section == 2, |d| {
-                                                let el = ui::button(
-                                                    &th,
-                                                    &self.motion,
-                                                    "home-add-fonts",
-                                                    "Add fonts",
-                                                    Some("upload"),
-                                                    Variant::Secondary,
-                                                );
-                                                d.child(
-                                                    div()
-                                                        .id("home-add-fonts-wrap")
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.add_fonts(cx)
-                                                        }))
-                                                        .child(el),
-                                                )
-                                            })
-                                            .child({
-                                                let el = ui::button(
-                                                    &th,
-                                                    &self.motion,
-                                                    "home-new",
-                                                    "New file",
-                                                    Some("plus"),
-                                                    Variant::Primary,
-                                                );
-                                                div()
-                                                    .id("home-new-wrap")
-                                                    .on_click(cx.listener(|_, _, _, cx| {
-                                                        cx.emit(Open(Source::Blank))
-                                                    }))
-                                                    .child(el)
-                                            }),
+                                            .items_center()
+                                            .gap(th.space("3"))
+                                            .children(actions),
                                     ),
                             )
                             .children(body),
                     ),
             )
+            .children(follower)
     }
 }
 
-/// Every family the text system can draw, sorted, without GPUI's private ".SystemUIFont" style names.
-fn installed(cx: &gpui::App) -> Vec<String> {
-    let mut v: Vec<String> = cx
-        .text_system()
-        .all_font_names()
-        .into_iter()
-        .filter(|n| !n.starts_with('.'))
-        .collect();
-    v.sort_by_key(|n| n.to_lowercase());
-    v.dedup();
-    v
+/// A thumbnail of the real layout with rounded corners, centred when the page is shorter than
+/// its frame. GPUI clips painting to rectangles, so the corners are cut by painting `ground`
+/// (whatever sits behind the thumbnail) over them: a ring as thick as the radius, around the
+/// frame, whose inner edge is the rounded corner, clipped to the frame.
+fn thumb(
+    th: &Theme,
+    chrome: Chrome,
+    thumb: Option<Arc<LayoutResult>>,
+    empty_icon: &'static str,
+    radius: gpui::Pixels,
+    ground: gpui::Hsla,
+) -> gpui::Div {
+    div()
+        .size_full()
+        .overflow_hidden()
+        .rounded(radius)
+        .bg(th.color("bg-canvas"))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match thumb {
+            Some(l) => d.child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, cx| {
+                        let (page_w, page_h) = l.boxes.iter().fold((1.0, 1.0), |(w, h), b| {
+                            (f32::max(w, b.x + b.w), f32::max(h, b.y + b.h))
+                        });
+                        let zoom = f32::from(b.size.width) / page_w;
+                        let spare = (f32::from(b.size.height) - page_h * zoom).max(0.0);
+                        let view = View {
+                            origin: b.origin + gpui::point(gpui::px(0.), gpui::px(spare / 2.)),
+                            zoom,
+                        };
+                        paint::paint(&l, view, b, Overlay::default(), chrome, window, cx);
+                        let ring = gpui::Bounds {
+                            origin: b.origin - gpui::point(radius, radius),
+                            size: b.size + gpui::size(radius * 2., radius * 2.),
+                        };
+                        window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
+                            w.paint_quad(gpui::quad(
+                                ring,
+                                radius * 2.,
+                                gpui::transparent_black(),
+                                radius,
+                                ground,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        });
+                    },
+                )
+                .size_full(),
+            ),
+            None => d.child(icon(
+                empty_icon,
+                th.size("icon-lg"),
+                th.color("icon-secondary"),
+                th.tone_mix(),
+            )),
+        })
+}
+
+/// The hover colour laid over the card's, as one opaque colour. The token is translucent, and a
+/// translucent colour can't hide anything painted under it, such as a thumbnail's corners.
+fn solid_hover(th: &Theme) -> gpui::Hsla {
+    let hover: gpui::Rgba = th.color("bg-hover").into();
+    let top = gpui::Rgba { a: 1.0, ..hover };
+    crate::ds::motion::mix(th.comp_color("card", "bg"), top.into(), hover.a)
+}
+
+/// What a family offers, for the pill that follows the pointer: "4 weights · italic".
+fn offer(f: &Family) -> String {
+    let w = plural(f.weights.len(), "weight");
+    if f.italic {
+        format!("{w} · italic")
+    } else {
+        w
+    }
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+fn files(n: usize) -> String {
+    plural(n, "file")
 }
 
 /// The first family of every `font-family` a document sets, on nodes and on text runs.
